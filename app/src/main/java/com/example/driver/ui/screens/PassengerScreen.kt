@@ -28,6 +28,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -63,6 +64,23 @@ fun PassengerScreen(
     val nearbyDrivers by viewModel.nearbyDrivers.collectAsState()
     val searchResults by viewModel.searchResults.collectAsState()
     val rideRequestState by viewModel.rideRequestState.collectAsState()
+    val routeState by viewModel.routeState.collectAsState()
+    val routeMatchesSelection = routeState.origin == pickup && routeState.destination == destination
+    val selectedRoute = routeState.route.takeIf { routeMatchesSelection }
+    val routeEstimate = selectedRoute?.let { viewModel.estimate(selectedCategory) }
+    val mapPickup = activeRide?.pickupLocation ?: pickup
+    val mapDestination = activeRide?.destinationLocation ?: destination
+    val visibleRoute = routeState.route.takeIf {
+        routeState.origin == mapPickup && routeState.destination == mapDestination
+    }
+
+    LaunchedEffect(activeRide?.id, activeRide?.pickupLocation, activeRide?.destinationLocation) {
+        if (activeRide != null) {
+            viewModel.loadRouteFor(activeRide!!.pickupLocation, activeRide!!.destinationLocation)
+        } else {
+            viewModel.loadRouteFor(pickup, destination)
+        }
+    }
 
     var showPickupDropdown by remember { mutableStateOf(false) }
     var showDestDropdown by remember { mutableStateOf(false) }
@@ -80,12 +98,14 @@ fun PassengerScreen(
                 .weight(1.1f)
         ) {
             RealOsmMapView(
-                pickupLocation = activeRide?.pickupLocation ?: pickup,
-                destinationLocation = activeRide?.destinationLocation ?: destination,
+                pickupLocation = mapPickup,
+                destinationLocation = mapDestination,
                 taxiLocation = activeRide?.driverLocation,
                 nearbyDrivers = nearbyDrivers,
-                etaMinutes = activeRide?.estimatedEtaSeconds?.let { (it / 60).toInt() },
-                distanceKm = activeRide?.estimatedDistanceKm,
+                routePoints = visibleRoute?.points.orEmpty(),
+                etaMinutes = activeRide?.estimatedEtaSeconds?.let { (it / 60).toInt() }
+                    ?: routeEstimate?.etaSeconds?.let { (it / 60).toInt() },
+                distanceKm = activeRide?.estimatedDistanceKm ?: routeEstimate?.distanceKm,
                 onMapClick = { newPoint ->
                     if (activeRide == null) {
                         viewModel.setDestination(newPoint)
@@ -253,22 +273,40 @@ fun PassengerScreen(
                     )
                     Spacer(modifier = Modifier.height(10.dp))
 
-                    ServiceCategory.entries.forEach { category ->
-                        val estimate = viewModel.estimate(category)
-                        ServiceTypeCard(
-                            category = category,
-                            estimatedFare = estimate.fareCop,
-                            etaMinutes = (estimate.etaSeconds / 60).toInt(),
-                            isSelected = selectedCategory == category,
-                            onSelect = { viewModel.setCategory(category) }
+                    when {
+                        routeState.isLoading || !routeMatchesSelection -> Text("Calculando la ruta por calles…", fontSize = 13.sp, color = Color(0xFF64748B))
+                        routeState.error != null -> {
+                            Text(routeState.error.orEmpty(), fontSize = 13.sp, color = Color(0xFFDC2626))
+                            Button(onClick = { viewModel.loadRouteFor(pickup, destination) }) {
+                                Text("Reintentar ruta")
+                            }
+                        }
+                        routeEstimate != null -> Text(
+                            "Ruta más corta encontrada: ${String.format(java.util.Locale("es", "CO"), "%.1f", routeEstimate.distanceKm)} km · ${(routeEstimate.etaSeconds / 60).toInt()} min aprox.",
+                            fontSize = 13.sp,
+                            color = Color(0xFF334155)
                         )
-                        Spacer(modifier = Modifier.height(8.dp))
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    if (routeEstimate != null) {
+                        ServiceCategory.entries.forEach { category ->
+                            val estimate = viewModel.estimate(category)
+                            ServiceTypeCard(
+                                category = category,
+                                estimatedFare = estimate.fareCop,
+                                etaMinutes = (estimate.etaSeconds / 60).toInt(),
+                                isSelected = selectedCategory == category,
+                                onSelect = { viewModel.setCategory(category) }
+                            )
+                            Spacer(modifier = Modifier.height(8.dp))
+                        }
                     }
 
                     Spacer(modifier = Modifier.height(14.dp))
 
                     Text(
-                        text = "Tarifa de simulación según distancia en línea recta; el recorrido real puede variar.",
+                        text = "La distancia, duración y tarifa se estiman con una ruta vial. El tiempo real puede variar por tráfico.",
                         fontSize = 12.sp,
                         color = Color.Gray
                     )
@@ -280,7 +318,7 @@ fun PassengerScreen(
 
                     Button(
                         onClick = { viewModel.requestRide() },
-                        enabled = !rideRequestState.isSubmitting,
+                        enabled = !rideRequestState.isSubmitting && selectedRoute != null,
                         shape = RoundedCornerShape(14.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFF59E0B), contentColor = Color(0xFF0F172A)),
                         modifier = Modifier

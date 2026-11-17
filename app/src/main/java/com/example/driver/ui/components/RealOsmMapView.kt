@@ -23,6 +23,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -42,6 +43,7 @@ import org.osmdroid.config.Configuration
 import org.osmdroid.events.MapEventsReceiver
 import org.osmdroid.tileprovider.tilesource.OnlineTileSourceBase
 import org.osmdroid.util.MapTileIndex
+import org.osmdroid.util.BoundingBox
 import org.osmdroid.util.GeoPoint as OsmGeoPoint
 import org.osmdroid.views.MapView
 import org.osmdroid.views.overlay.MapEventsOverlay
@@ -70,6 +72,7 @@ fun RealOsmMapView(
     destinationLocation: GeoLocation,
     taxiLocation: GeoLocation?,
     nearbyDrivers: List<DriverProfile> = emptyList(),
+    routePoints: List<GeoLocation> = emptyList(),
     tripProgressRatio: Float = 0f,
     etaMinutes: Int? = null,
     distanceKm: Double? = null,
@@ -103,7 +106,7 @@ fun RealOsmMapView(
         }
     }
 
-    LaunchedEffect(pickupLocation, destinationLocation, taxiLocation, nearbyDrivers, animatedProgress) {
+    LaunchedEffect(pickupLocation, destinationLocation, taxiLocation, nearbyDrivers, routePoints, animatedProgress) {
         mapView.overlays.clear()
 
         val pickupOsm = OsmGeoPoint(pickupLocation.latitude, pickupLocation.longitude)
@@ -139,18 +142,16 @@ fun RealOsmMapView(
         }
         mapView.overlays.add(destMarker)
 
-        // 4. Trazar Ruta Polyline Azul sobre las Calles Reales
-        val polyline = Polyline(mapView).apply {
-            addPoint(pickupOsm)
-            val midLat = (pickupLocation.latitude + destinationLocation.latitude) / 2.0
-            val midLng = (pickupLocation.longitude + destinationLocation.longitude) / 2.0
-            addPoint(OsmGeoPoint(midLat, midLng))
-            addPoint(destOsm)
-            outlinePaint.color = AndroidColor.parseColor("#0284C7")
-            outlinePaint.strokeWidth = 14f
-            outlinePaint.strokeCap = Paint.Cap.ROUND
+        // 4. Dibujar la geometría vial devuelta por OSRM.
+        if (routePoints.size >= 2) {
+            val polyline = Polyline(mapView).apply {
+                routePoints.forEach { addPoint(OsmGeoPoint(it.latitude, it.longitude)) }
+                outlinePaint.color = AndroidColor.parseColor("#0284C7")
+                outlinePaint.strokeWidth = 14f
+                outlinePaint.strokeCap = Paint.Cap.ROUND
+            }
+            mapView.overlays.add(polyline)
         }
-        mapView.overlays.add(polyline)
 
         // 5. Marcador del Taxi en Movimiento Asignado
         if (taxiLocation != null) {
@@ -181,11 +182,36 @@ fun RealOsmMapView(
         mapView.invalidate()
     }
 
+    LaunchedEffect(pickupLocation, destinationLocation, routePoints) {
+        if (routePoints.size >= 2) {
+            val north = routePoints.maxOf { it.latitude }
+            val south = routePoints.minOf { it.latitude }
+            val east = routePoints.maxOf { it.longitude }
+            val west = routePoints.minOf { it.longitude }
+            mapView.zoomToBoundingBox(BoundingBox(north, east, south, west), true, 72)
+        } else {
+            mapView.controller.setCenter(OsmGeoPoint(pickupLocation.latitude, pickupLocation.longitude))
+        }
+    }
+
     Box(modifier = modifier.fillMaxSize()) {
         AndroidView(
             factory = { mapView },
             modifier = Modifier.fillMaxSize()
         )
+
+        Surface(
+            modifier = Modifier.align(Alignment.BottomStart).padding(10.dp),
+            color = Color.White.copy(alpha = 0.88f),
+            shape = RoundedCornerShape(6.dp)
+        ) {
+            Text(
+                text = "© Esri · OpenStreetMap contributors · rutas OSRM",
+                modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
+                color = Color(0xFF334155),
+                fontSize = 10.sp
+            )
+        }
 
         // Botones de zoom y GPS
         Column(

@@ -4,6 +4,7 @@ import com.example.driver.domain.model.GeoLocation
 import com.example.driver.domain.model.Rating
 import com.example.driver.domain.model.Ride
 import com.example.driver.domain.model.RideStatus
+import com.example.driver.domain.model.RideEstimate
 import com.example.driver.domain.model.ServiceCategory
 import kotlinx.coroutines.flow.Flow
 
@@ -21,7 +22,8 @@ interface RideRepository {
         passengerPhone: String,
         pickup: GeoLocation,
         destination: GeoLocation,
-        category: ServiceCategory
+        category: ServiceCategory,
+        estimate: RideEstimate
     ): Result<Ride>
 
     suspend fun acceptRide(rideId: String, driverId: String): Result<Unit>

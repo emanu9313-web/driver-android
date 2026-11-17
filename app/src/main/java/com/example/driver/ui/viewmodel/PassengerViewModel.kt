@@ -15,6 +15,8 @@ import com.example.driver.domain.repository.AuthRepository
 import com.example.driver.domain.repository.DriverRepository
 import com.example.driver.domain.repository.RideRepository
 import com.example.driver.location.LocationService
+import com.example.driver.location.DrivingRoute
+import com.example.driver.location.RouteService
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -22,9 +24,12 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import javax.inject.Inject
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -41,10 +46,23 @@ class PassengerViewModel @Inject constructor(
         val error: String? = null
     )
 
+    data class RouteState(
+        val route: DrivingRoute? = null,
+        val isLoading: Boolean = false,
+        val error: String? = null,
+        val origin: GeoLocation? = null,
+        val destination: GeoLocation? = null
+    )
+
     private val _rideRequestState = MutableStateFlow(RideRequestState())
     val rideRequestState: StateFlow<RideRequestState> = _rideRequestState.asStateFlow()
 
     private val locationService = LocationService(application)
+    private val routeService = RouteService()
+    private val _routeState = MutableStateFlow(RouteState(isLoading = true))
+    val routeState: StateFlow<RouteState> = _routeState.asStateFlow()
+    private var routeJob: Job? = null
+    private var searchJob: Job? = null
 
     private val _pickupLocation = MutableStateFlow(
         GeoLocation(4.6097, -74.0817, "Plaza Central - Centro")
@@ -74,7 +92,11 @@ class PassengerViewModel @Inject constructor(
             }
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
-    val nearbyDrivers: StateFlow<List<DriverProfile>> = driverRepository.observeNearbyOnlineDrivers()
+    val nearbyDrivers: StateFlow<List<DriverProfile>> = combine(
+        driverRepository.observeNearbyOnlineDrivers(), pickupLocation
+    ) { drivers, pickup ->
+        drivers.filter { RidePricing.calculateDistanceKm(pickup, it.location) <= 15.0 }
+    }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val passengerHistory: StateFlow<List<Ride>> = authRepository.observeAuthState()
@@ -86,31 +108,64 @@ class PassengerViewModel @Inject constructor(
             }
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    init {
+        refreshRoute()
+    }
+
     fun fetchCurrentGpsLocation() {
         viewModelScope.launch {
             val gps = locationService.getCurrentGpsLocation()
             if (gps != null) {
                 _pickupLocation.value = gps
+                refreshRoute()
             }
         }
     }
 
     fun searchAddress(query: String) {
+        searchJob?.cancel()
         if (query.trim().length < 3) {
             _searchResults.value = emptyList()
             return
         }
-        viewModelScope.launch {
+        searchJob = viewModelScope.launch {
+            delay(350)
             _searchResults.value = locationService.searchAddressByName(query)
         }
     }
 
-    fun setPickup(loc: GeoLocation) { _pickupLocation.value = loc }
-    fun setDestination(loc: GeoLocation) { _destinationLocation.value = loc }
+    fun setPickup(loc: GeoLocation) { _pickupLocation.value = loc; refreshRoute() }
+    fun setDestination(loc: GeoLocation) { _destinationLocation.value = loc; refreshRoute() }
     fun setCategory(category: ServiceCategory) { _selectedCategory.value = category }
 
     fun estimate(category: ServiceCategory): RideEstimate =
-        RidePricing.estimate(_pickupLocation.value, _destinationLocation.value, category)
+        routeState.value.route
+            ?.takeIf { routeState.value.origin == _pickupLocation.value && routeState.value.destination == _destinationLocation.value }
+            ?.let { RidePricing.estimate(it.distanceKm, it.durationSeconds, category) }
+            ?: RidePricing.estimate(_pickupLocation.value, _destinationLocation.value, category)
+
+    private fun refreshRoute() {
+        val pickup = _pickupLocation.value
+        val destination = _destinationLocation.value
+        loadRouteFor(pickup, destination)
+    }
+
+    fun loadRouteFor(pickup: GeoLocation, destination: GeoLocation) {
+        val current = _routeState.value
+        if (current.origin == pickup && current.destination == destination &&
+            (current.route != null || current.isLoading)
+        ) return
+        routeJob?.cancel()
+        _routeState.value = RouteState(isLoading = true, origin = pickup, destination = destination)
+        routeJob = viewModelScope.launch {
+            val route = routeService.getShortestDrivingRoute(pickup, destination)
+            _routeState.value = if (route != null) {
+                RouteState(route = route, origin = pickup, destination = destination)
+            } else {
+                RouteState(error = "No se pudo calcular la ruta. Revisa tu conexión e inténtalo de nuevo.", origin = pickup, destination = destination)
+            }
+        }
+    }
 
     fun requestRide() {
         if (_rideRequestState.value.isSubmitting || activeRide.value != null) return
@@ -121,6 +176,11 @@ class PassengerViewModel @Inject constructor(
         }
         val pickup = _pickupLocation.value
         val destination = _destinationLocation.value
+        val route = routeState.value.route
+        if (route == null || routeState.value.origin != pickup || routeState.value.destination != destination) {
+            _rideRequestState.value = RideRequestState(error = "Espera a que se calcule una ruta válida antes de solicitar el viaje.")
+            return
+        }
         if (pickup.latitude == destination.latitude && pickup.longitude == destination.longitude) {
             _rideRequestState.value = RideRequestState(error = "El origen y el destino deben ser distintos.")
             return
@@ -134,7 +194,8 @@ class PassengerViewModel @Inject constructor(
                 passengerPhone = user.phone,
                 pickup = pickup,
                 destination = destination,
-                category = _selectedCategory.value
+                category = _selectedCategory.value,
+                estimate = RidePricing.estimate(route.distanceKm, route.durationSeconds, _selectedCategory.value)
             )
             _rideRequestState.value = result.fold(
                 onSuccess = { RideRequestState() },

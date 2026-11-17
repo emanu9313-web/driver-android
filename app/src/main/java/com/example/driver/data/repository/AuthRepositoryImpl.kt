@@ -6,6 +6,8 @@ import com.example.driver.domain.model.UserRole
 import com.example.driver.domain.repository.AuthRepository
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.messaging.FirebaseMessaging
+import android.util.Log
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
@@ -16,7 +18,8 @@ import javax.inject.Singleton
 @Singleton
 class AuthRepositoryImpl @Inject constructor(
     private val auth: FirebaseAuth,
-    private val firestore: FirebaseFirestore
+    private val firestore: FirebaseFirestore,
+    private val messaging: FirebaseMessaging
 ) : AuthRepository {
 
     override val currentUserId: String?
@@ -50,6 +53,7 @@ class AuthRepositoryImpl @Inject constructor(
     override suspend fun login(email: String, pass: String): Result<User> = runCatching {
         val authResult = auth.signInWithEmailAndPassword(email, pass).await()
         val uid = authResult.user?.uid ?: throw IllegalStateException("UID nulo tras autenticación")
+        synchronizeMessagingToken(uid)
         getUserProfile(uid).getOrThrow()
     }
 
@@ -100,7 +104,21 @@ class AuthRepositoryImpl @Inject constructor(
                 .await()
         }
 
+        synchronizeMessagingToken(uid)
         user
+    }
+
+    private suspend fun synchronizeMessagingToken(uid: String) {
+        try {
+            val token = messaging.token.await()
+            val userRef = firestore.collection("users").document(uid)
+            userRef.update("fcmToken", token).await()
+            if (userRef.get().await().getString("role") == UserRole.CONDUCTOR.name) {
+                firestore.collection("drivers").document(uid).update("fcmToken", token).await()
+            }
+        } catch (error: Exception) {
+            Log.w("TaxiGO", "No se pudo sincronizar el token de notificaciones", error)
+        }
     }
 
     override suspend fun getUserProfile(uid: String): Result<User> = runCatching {

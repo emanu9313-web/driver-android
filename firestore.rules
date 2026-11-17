@@ -33,7 +33,7 @@ service cloud.firestore {
 
     // Colección: users/{uid}
     match /users/{userId} {
-      allow read: if isAuthenticated();
+      allow read: if isOwner(userId) || isAdmin();
       allow create: if isOwner(userId)
         && request.resource.data.role in ['PASAJERO', 'CONDUCTOR'];
       allow update: if isAdmin() || (

@@ -56,7 +56,8 @@ export const onRequestCreated = functions.firestore
     const category = ride.category || "STANDARD";
 
     // A. Cálculo Servidor de Distancia (Haversine en km)
-    const distanceKm = calculateHaversineKm(
+    const route = await calculateDrivingRoute(pickup, dest);
+    const distanceKm = route?.distanceKm ?? calculateHaversineKm(
       pickup.latitude,
       pickup.longitude,
       dest.latitude,
@@ -67,7 +68,7 @@ export const onRequestCreated = functions.firestore
     const baseFare = BASE_FARES[category] || 3500;
     const ratePerKm = RATES_PER_KM[category] || 1200;
     const estimatedFare = Math.round((baseFare + distanceKm * ratePerKm) / 100) * 100;
-    const estimatedEtaSeconds = Math.max(180, Math.round((distanceKm / 25) * 3600));
+    const estimatedEtaSeconds = route?.durationSeconds ?? Math.max(180, Math.round((distanceKm / 25) * 3600));
 
     // C. Actualizar documento de viaje con los valores del Servidor
     await db.collection("rides").doc(rideId).update({
@@ -88,7 +89,11 @@ export const onRequestCreated = functions.firestore
     const tokens: string[] = [];
     onlineDrivers.forEach((doc) => {
       const driver = doc.data();
-      if (driver.fcmToken) {
+      const location = driver.location;
+      if (
+        driver.fcmToken && location &&
+        calculateHaversineKm(pickup.latitude, pickup.longitude, location.latitude, location.longitude) <= 15
+      ) {
         tokens.push(driver.fcmToken);
       }
     });
@@ -194,6 +199,30 @@ export const onRatingCreated = functions.firestore
   });
 
 // Función matemática auxiliar para cálculo de distancia Haversine
+async function calculateDrivingRoute(
+  pickup: { latitude: number; longitude: number },
+  destination: { latitude: number; longitude: number }
+): Promise<{ distanceKm: number; durationSeconds: number } | null> {
+  try {
+    const coordinates = `${pickup.longitude},${pickup.latitude};${destination.longitude},${destination.latitude}`;
+    const fetchFn = (globalThis as unknown as { fetch?: (input: string) => Promise<any> }).fetch;
+    if (!fetchFn) return null;
+    const response = await fetchFn(`https://router.project-osrm.org/route/v1/driving/${coordinates}?alternatives=true&overview=false`);
+    if (!response.ok) return null;
+    const payload = await response.json();
+    if (payload.code !== "Ok" || !Array.isArray(payload.routes) || payload.routes.length === 0) return null;
+    const shortest = payload.routes.reduce((best: any, candidate: any) =>
+      candidate.distance < best.distance ? candidate : best
+    );
+    return {
+      distanceKm: shortest.distance / 1000,
+      durationSeconds: Math.max(60, Math.round(shortest.duration)),
+    };
+  } catch (_error) {
+    return null;
+  }
+}
+
 function calculateHaversineKm(
   lat1: number,
   lon1: number,

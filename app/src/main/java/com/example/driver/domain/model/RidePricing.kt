@@ -22,15 +22,17 @@ object RidePricing {
         category: ServiceCategory
     ): RideEstimate {
         val distanceKm = calculateDistanceKm(pickup, destination)
+        return estimate(distanceKm, max(180L, round(distanceKm / 25.0 * 3600.0).toLong()), category)
+    }
+
+    fun estimate(distanceKm: Double, durationSeconds: Long, category: ServiceCategory): RideEstimate {
         val (baseFare, ratePerKm) = when (category) {
             ServiceCategory.STANDARD -> 3500.0 to 1200.0
             ServiceCategory.COMFORT -> 5500.0 to 1600.0
             ServiceCategory.VIP -> 8500.0 to 2200.0
         }
         val fare = round((baseFare + distanceKm * ratePerKm) / 100.0) * 100.0
-        val etaSeconds = max(180L, round(distanceKm / 25.0 * 3600.0).toLong())
-
-        return RideEstimate(distanceKm, fare, etaSeconds)
+        return RideEstimate(distanceKm, fare, max(60L, durationSeconds))
     }
 
     fun calculateDistanceKm(pickup: GeoLocation, destination: GeoLocation): Double {

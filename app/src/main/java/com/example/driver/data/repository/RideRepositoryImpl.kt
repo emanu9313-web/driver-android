@@ -3,7 +3,7 @@ package com.example.driver.data.repository
 import com.example.driver.domain.model.GeoLocation
 import com.example.driver.domain.model.Rating
 import com.example.driver.domain.model.Ride
-import com.example.driver.domain.model.RidePricing
+import com.example.driver.domain.model.RideEstimate
 import com.example.driver.domain.model.RideStatus
 import com.example.driver.domain.model.ServiceCategory
 import com.example.driver.domain.repository.RideRepository
@@ -129,10 +129,10 @@ class RideRepositoryImpl @Inject constructor(
         passengerPhone: String,
         pickup: GeoLocation,
         destination: GeoLocation,
-        category: ServiceCategory
+        category: ServiceCategory,
+        estimate: RideEstimate
     ): Result<Ride> = runCatching {
         val rideId = UUID.randomUUID().toString()
-        val estimate = RidePricing.estimate(pickup, destination, category)
         val ride = Ride(
             id = rideId,
             passengerId = passengerId,

@@ -70,11 +70,6 @@ dependencies {
     implementation(libs.firebase.auth)
     implementation(libs.firebase.firestore)
     implementation(libs.firebase.messaging)
-    implementation(libs.firebase.vertexai)
-
-    // Coil Image Loading
-    implementation(libs.coil.compose)
-
     // Coroutines Play Services
     implementation(libs.kotlinx.coroutines.play.services)
 
