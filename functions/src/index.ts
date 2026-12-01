@@ -9,30 +9,18 @@ const db = admin.firestore();
 // Inicializar Vertex AI (Gemini) en Cloud Functions
 const vertexAI = new VertexAI({ project: process.env.GCLOUD_PROJECT || "taxigo-driver-app", location: "us-central1" });
 
-// Tarifa Base y Tarifas por Km definidas en el Servidor
-const BASE_FARES: { [key: string]: number } = {
-  STANDARD: 3500,
-  COMFORT: 5500,
-  VIP: 8500,
-};
-
-const RATES_PER_KM: { [key: string]: number } = {
-  STANDARD: 1200,
-  COMFORT: 1600,
-  VIP: 2200,
-};
-
 // 1. Asistente IA Gemini: Sugerencia de ruta y análisis de tráfico inteligente
 export const getGeminiRideAdvice = onCall(async (request) => {
   try {
-    const model = vertexAI.getGenerativeModel({ model: "gemini-1.5-flash" });
+    if (!request.auth) throw new functions.https.HttpsError("unauthenticated", "Inicia sesión.");
+    const model = vertexAI.preview.getGenerativeModel({ model: process.env.GEMINI_MODEL || "gemini-2.5-flash" });
     const pickup = request.data.pickupAddress || "Origen";
     const destination = request.data.destinationAddress || "Destino";
     const category = request.data.category || "STANDARD";
 
     const prompt = `Actúa como un despachador experto de una app de taxis. Analiza un viaje categoría ${category} desde "${pickup}" hasta "${destination}". Proporciona una recomendación de ruta en español de máximo 2 oraciones optimizada para evitar congestión vehicular.`;
 
-    const result = await model.generateContent(prompt);
+    const result = await model.generateContent({ contents: [{ role: "user", parts: [{ text: prompt }] }] });
     const response = await result.response;
     const adviceText = response.candidates?.[0]?.content?.parts?.[0]?.text || "Ruta óptima principal recomendada.";
 
@@ -51,34 +39,10 @@ export const onRequestCreated = functions.firestore
 
     if (!ride) return;
 
-    const pickup = ride.pickupLocation;
-    const dest = ride.destinationLocation;
-    const category = ride.category || "STANDARD";
+    await notifyAvailableDrivers(rideId, ride.pickupLocation);
+  });
 
-    // A. Cálculo Servidor de Distancia (Haversine en km)
-    const route = await calculateDrivingRoute(pickup, dest);
-    const distanceKm = route?.distanceKm ?? calculateHaversineKm(
-      pickup.latitude,
-      pickup.longitude,
-      dest.latitude,
-      dest.longitude
-    );
-
-    // B. Cálculo Servidor de Tarifa y ETA (segundos)
-    const baseFare = BASE_FARES[category] || 3500;
-    const ratePerKm = RATES_PER_KM[category] || 1200;
-    const estimatedFare = Math.round((baseFare + distanceKm * ratePerKm) / 100) * 100;
-    const estimatedEtaSeconds = route?.durationSeconds ?? Math.max(180, Math.round((distanceKm / 25) * 3600));
-
-    // C. Actualizar documento de viaje con los valores del Servidor
-    await db.collection("rides").doc(rideId).update({
-      estimatedDistanceKm: distanceKm,
-      estimatedFare: estimatedFare,
-      estimatedEtaSeconds: estimatedEtaSeconds,
-      updatedAtMillis: Date.now(),
-    });
-
-    // D. Notificar Taxis Disponibles Cercanos por FCM
+async function notifyAvailableDrivers(rideId: string, pickup: {latitude: number; longitude: number; addressName?: string}) {
     const onlineDrivers = await db
       .collection("drivers")
       .where("isOnline", "==", true)
@@ -86,24 +50,29 @@ export const onRequestCreated = functions.firestore
       .where("isSuspended", "==", false)
       .get();
 
-    const tokens: string[] = [];
+    const eligibleDriverIds: string[] = [];
     onlineDrivers.forEach((doc) => {
       const driver = doc.data();
       const location = driver.location;
       if (
-        driver.fcmToken && location &&
+        !driver.activeRideId && location &&
         calculateHaversineKm(pickup.latitude, pickup.longitude, location.latitude, location.longitude) <= 15
       ) {
-        tokens.push(driver.fcmToken);
+        eligibleDriverIds.push(doc.id);
       }
     });
+
+    const tokenSnapshots = await Promise.all(
+      eligibleDriverIds.map((driverId) => db.collection("deviceTokens").doc(driverId).get())
+    );
+    const tokens = tokenSnapshots.map((doc) => doc.data()?.token).filter((token): token is string => Boolean(token));
 
     if (tokens.length > 0) {
       await admin.messaging().sendEachForMulticast({
         tokens: tokens,
         notification: {
           title: "🚖 Nueva Solicitud de Taxi",
-          body: `Origen: ${pickup.addressName || "Cerca a tu posición"}`,
+          body: "Hay una solicitud de viaje cerca de ti.",
         },
         data: {
           rideId: rideId,
@@ -111,7 +80,7 @@ export const onRequestCreated = functions.firestore
         },
       });
     }
-  });
+}
 
 // 3. Trigger al actualizar el estado de un viaje
 export const onRideStatusUpdated = functions.firestore
@@ -122,14 +91,21 @@ export const onRideStatusUpdated = functions.firestore
 
     if (beforeData.status === afterData.status) return;
 
+    if (afterData.status === "SEARCHING") {
+      await notifyAvailableDrivers(context.params.rideId, afterData.pickupLocation);
+    }
     const passengerId = afterData.passengerId;
-    const passengerDoc = await db.collection("users").doc(passengerId).get();
-    const fcmToken = passengerDoc.data()?.fcmToken;
+    const passengerTokenDoc = await db.collection("deviceTokens").doc(passengerId).get();
+    const fcmToken = passengerTokenDoc.data()?.token;
 
     let notificationTitle = "";
     let notificationBody = "";
 
     switch (afterData.status) {
+      case "SEARCHING":
+        notificationTitle = "Buscando otro conductor";
+        notificationBody = "Tu viaje sigue disponible al precio confirmado.";
+        break;
       case "DRIVER_ASSIGNED":
         notificationTitle = "✅ Taxi Asignado";
         notificationBody = `${afterData.driverName || "Tu conductor"} ha aceptado el viaje.`;
@@ -176,13 +152,17 @@ export const onRatingCreated = functions.firestore
   .document("ratings/{ratingId}")
   .onCreate(async (snapshot) => {
     const rating = snapshot.data();
-    if (!rating || !rating.driverId) return;
+    if (!rating || !rating.driverId || !rating.rideId || !Number.isInteger(rating.score) || rating.score < 1 || rating.score > 5) return;
 
     const driverRef = db.collection("drivers").doc(rating.driverId);
 
     await db.runTransaction(async (transaction) => {
       const driverDoc = await transaction.get(driverRef);
       if (!driverDoc.exists) return;
+
+      const rideRef = db.collection("rides").doc(rating.rideId);
+      const rideDoc = await transaction.get(rideRef);
+      if (!rideDoc.exists || rideDoc.get("isRated") === true) return;
 
       const currentAverage = driverDoc.data()?.ratingAverage || 5.0;
       const currentCount = driverDoc.data()?.ratingCount || 0;
@@ -195,34 +175,31 @@ export const onRatingCreated = functions.firestore
         ratingAverage: newAverage,
         ratingCount: newCount,
       });
+      transaction.update(rideRef, { isRated: true, updatedAtMillis: Date.now() });
     });
   });
 
-// Función matemática auxiliar para cálculo de distancia Haversine
-async function calculateDrivingRoute(
-  pickup: { latitude: number; longitude: number },
-  destination: { latitude: number; longitude: number }
-): Promise<{ distanceKm: number; durationSeconds: number } | null> {
-  try {
-    const coordinates = `${pickup.longitude},${pickup.latitude};${destination.longitude},${destination.latitude}`;
-    const fetchFn = (globalThis as unknown as { fetch?: (input: string) => Promise<any> }).fetch;
-    if (!fetchFn) return null;
-    const response = await fetchFn(`https://router.project-osrm.org/route/v1/driving/${coordinates}?alternatives=true&overview=false`);
-    if (!response.ok) return null;
-    const payload = await response.json();
-    if (payload.code !== "Ok" || !Array.isArray(payload.routes) || payload.routes.length === 0) return null;
-    const shortest = payload.routes.reduce((best: any, candidate: any) =>
-      candidate.distance < best.distance ? candidate : best
-    );
-    return {
-      distanceKm: shortest.distance / 1000,
-      durationSeconds: Math.max(60, Math.round(shortest.duration)),
-    };
-  } catch (_error) {
-    return null;
-  }
-}
+// Mantiene la posición del conductor asignado en el viaje para el seguimiento del pasajero.
+export const onDriverLocationUpdated = functions.firestore
+  .document("drivers/{driverId}")
+  .onUpdate(async (change, context) => {
+    const before = change.before.data().location;
+    const after = change.after.data().location;
+    if (!after || (before?.latitude === after.latitude && before?.longitude === after.longitude)) return;
 
+    const activeStatuses = ["DRIVER_ASSIGNED", "DRIVER_EN_ROUTE", "ARRIVED", "IN_PROGRESS"];
+    const rides = await db.collection("rides").where("driverId", "==", context.params.driverId).get();
+    await Promise.all(rides.docs.filter(doc => activeStatuses.includes(doc.get("status"))).map(doc =>
+      db.runTransaction(async tx => {
+        const current = await tx.get(doc.ref);
+        if (current.get("driverId") === context.params.driverId && activeStatuses.includes(current.get("status"))) {
+          tx.update(doc.ref, {driverLocation: after});
+        }
+      })
+    ));
+  });
+
+// Función matemática auxiliar para cálculo de distancia Haversine
 function calculateHaversineKm(
   lat1: number,
   lon1: number,

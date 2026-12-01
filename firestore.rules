@@ -1,40 +1,114 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
+    function isAuthenticated() { return request.auth != null; }
+    function isOwner(userId) { return isAuthenticated() && request.auth.uid == userId; }
+    function getUserData() { return get(/databases/$(database)/documents/users/$(request.auth.uid)).data; }
+    function isRole(role) { return isAuthenticated() && getUserData().role == role; }
+    function isPassenger() { return isRole('PASAJERO'); }
+    function isDriver() { return isRole('CONDUCTOR'); }
+    function isAdmin() { return isRole('ADMIN'); }
 
-    // Funciones auxiliares de autenticación y roles
-    function isAuthenticated() {
-      return request.auth != null;
+    function driverCanWork(driverId) {
+      return get(/databases/$(database)/documents/drivers/$(driverId)).data.isOnline == true
+        && get(/databases/$(database)/documents/drivers/$(driverId)).data.isApproved == true
+        && get(/databases/$(database)/documents/drivers/$(driverId)).data.isSuspended == false;
     }
 
-    function isOwner(userId) {
-      return isAuthenticated() && request.auth.uid == userId;
+    function isDriverAssignment() {
+      return isDriver()
+        && resource.data.status == 'SEARCHING'
+        && resource.data.driverId == null
+        && request.resource.data.driverId == request.auth.uid
+        && request.resource.data.status == 'DRIVER_ASSIGNED'
+        && driverCanWork(request.auth.uid)
+        && get(/databases/$(database)/documents/drivers/$(request.auth.uid)).data.get('activeRideId', null) == null
+        && getAfter(/databases/$(database)/documents/drivers/$(request.auth.uid)).data.activeRideId == resource.data.id
+        && !exists(/databases/$(database)/documents/rideAssignments/$(request.resource.data.assignmentId))
+        && getAfter(/databases/$(database)/documents/rideAssignments/$(request.resource.data.assignmentId)).data.rideId == resource.data.id
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'driverId', 'driverName', 'driverPhone', 'vehiclePlate', 'vehicleModel',
+          'driverLocation', 'status', 'updatedAtMillis', 'assignmentId'
+        ]);
     }
 
-    function getUserData() {
-      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    function isDriverStatusAdvance() {
+      return isDriver()
+        && resource.data.driverId == request.auth.uid
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updatedAtMillis', 'completedAtMillis'])
+        && (request.resource.data.status == 'COMPLETED' || !request.resource.data.diff(resource.data).affectedKeys().hasAny(['completedAtMillis']))
+        && (
+          (resource.data.status == 'DRIVER_ASSIGNED' && request.resource.data.status == 'DRIVER_EN_ROUTE') ||
+          (resource.data.status == 'DRIVER_EN_ROUTE' && request.resource.data.status == 'ARRIVED') ||
+          (resource.data.status == 'ARRIVED' && request.resource.data.status == 'IN_PROGRESS') ||
+          (resource.data.status == 'IN_PROGRESS' && request.resource.data.status == 'COMPLETED')
+        );
     }
 
-    function isRole(role) {
-      return isAuthenticated() && getUserData().role == role;
+    function isPassengerCancellation() {
+      return isPassenger()
+        && resource.data.passengerId == request.auth.uid
+        && resource.data.status in ['SEARCHING', 'DRIVER_ASSIGNED', 'DRIVER_EN_ROUTE', 'ARRIVED']
+        && request.resource.data.status == 'CANCELLED'
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'status', 'cancellationReason', 'updatedAtMillis'
+        ]);
     }
 
-    function isPassenger() {
-      return isRole('PASAJERO');
+    function isDriverRelease() {
+      let next = request.resource.data;
+      return isDriver() && resource.data.driverId == request.auth.uid
+        && resource.data.status in ['DRIVER_ASSIGNED', 'DRIVER_EN_ROUTE', 'ARRIVED']
+        && next.status == 'SEARCHING' && next.driverId == null && next.driverName == null
+        && next.driverPhone == null && next.vehicleModel == null && next.vehiclePlate == null
+        && next.driverLocation == null && next.assignmentId == null
+        && next.diff(resource.data).affectedKeys().hasOnly(['driverId', 'driverName', 'driverPhone',
+          'vehicleModel', 'vehiclePlate', 'driverLocation', 'assignmentId', 'status', 'updatedAtMillis']);
     }
 
-    function isDriver() {
-      return isRole('CONDUCTOR');
+    function assignmentClosed() {
+      let old = resource.data;
+      let status = request.resource.data.status;
+      return old.get('assignmentId', null) == null || !(status in ['SEARCHING', 'CANCELLED', 'COMPLETED'])
+        || (getAfter(/databases/$(database)/documents/drivers/$(old.driverId)).data.activeRideId == null
+          && getAfter(/databases/$(database)/documents/rideAssignments/$(old.assignmentId)).data.status
+             == (status == 'SEARCHING' ? 'RELEASED' : status));
     }
 
-    function isAdmin() {
-      return isRole('ADMIN');
+    match /rideOffers/{rideId} {
+      function nextRide() { return getAfter(/databases/$(database)/documents/rides/$(rideId)).data; }
+      allow read: if isAdmin() || (isDriver() && driverCanWork(request.auth.uid));
+      allow create, update: if isAuthenticated() && nextRide().status == 'SEARCHING'
+        && request.resource.data.id == rideId && request.resource.data.passengerId == nextRide().passengerId
+        && request.resource.data.estimatedFare == nextRide().estimatedFare
+        && (isOwner(nextRide().passengerId) || isOwner(get(/databases/$(database)/documents/rides/$(rideId)).data.driverId))
+        && request.resource.data.keys().hasOnly(['id','passengerId','pickupLocation','destinationLocation',
+          'category','estimatedFare','estimatedDistanceKm','estimatedEtaSeconds']);
+      allow delete: if isAuthenticated() && nextRide().status in ['CANCELLED','DRIVER_ASSIGNED']
+        && (isAdmin() || isOwner(nextRide().passengerId) || isOwner(nextRide().driverId));
     }
 
-    // Colección: users/{uid}
+    match /rideAssignments/{assignmentId} {
+      function rideAfter(id) { return getAfter(/databases/$(database)/documents/rides/$(id)).data; }
+      allow read: if isOwner(resource.data.passengerId) || isOwner(resource.data.driverId) || isAdmin();
+      allow create: if (isAdmin() || (isDriver() && request.resource.data.driverId == request.auth.uid))
+        && request.resource.data.status == 'ACTIVE' && request.resource.data.acceptedAt == request.time
+        && rideAfter(request.resource.data.rideId).assignmentId == assignmentId
+        && rideAfter(request.resource.data.rideId).driverId == request.resource.data.driverId
+        && rideAfter(request.resource.data.rideId).passengerId == request.resource.data.passengerId;
+      allow update: if (isOwner(resource.data.driverId) || isOwner(resource.data.passengerId) || isAdmin())
+        && resource.data.status == 'ACTIVE' && request.resource.data.closedAt == request.time
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status','closedAt'])
+        && get(/databases/$(database)/documents/rides/$(resource.data.rideId)).data.assignmentId == assignmentId
+        && request.resource.data.status in ['RELEASED','CANCELLED','COMPLETED']
+        && rideAfter(resource.data.rideId).status == (request.resource.data.status == 'RELEASED' ? 'SEARCHING' : request.resource.data.status);
+    }
+
+    // El rol nunca puede ser autoasignado ni modificado por el cliente.
     match /users/{userId} {
       allow read: if isOwner(userId) || isAdmin();
       allow create: if isOwner(userId)
+        && request.resource.data.uid == userId
         && request.resource.data.role in ['PASAJERO', 'CONDUCTOR'];
       allow update: if isAdmin() || (
         isOwner(userId)
@@ -44,49 +118,92 @@ service cloud.firestore {
       allow delete: if isAdmin();
     }
 
-    // Colección: drivers/{driverId}
+    // El propietario solo actualiza disponibilidad, posición o token. Un administrador gestiona aprobaciones.
     match /drivers/{driverId} {
-      // Todos los usuarios autenticados pueden ver conductores activos/cercanos
-      allow read: if isAuthenticated();
+      function assignedPassenger() {
+        let ride = get(/databases/$(database)/documents/rides/$(resource.data.activeRideId)).data;
+        return ride.passengerId == request.auth.uid && ride.driverId == driverId
+          && ride.status in ['DRIVER_ASSIGNED', 'DRIVER_EN_ROUTE', 'ARRIVED', 'IN_PROGRESS'];
+      }
+      allow get: if isOwner(driverId) || isAdmin() ||
+        (isPassenger() && resource.data.get('activeRideId', null) != null && assignedPassenger());
+      allow list: if isAdmin();
       allow create: if isOwner(driverId)
+        && request.resource.data.uid == driverId
         && request.resource.data.isApproved == false
         && request.resource.data.isSuspended == false;
       allow update: if isAdmin() || (
         isOwner(driverId)
-        && request.resource.data.isApproved == resource.data.isApproved
-        && request.resource.data.isSuspended == resource.data.isSuspended
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['isOnline', 'location'])
+        && (!request.resource.data.isOnline || (
+          resource.data.isApproved == true && resource.data.isSuspended == false
+        ))
+      );
+      allow update: if request.resource.data.diff(resource.data).affectedKeys().hasOnly(['activeRideId']) && (
+        (isOwner(driverId) && resource.data.get('activeRideId', null) == null
+          && getAfter(/databases/$(database)/documents/rides/$(request.resource.data.activeRideId)).data.driverId == driverId
+          && getAfter(/databases/$(database)/documents/rides/$(request.resource.data.activeRideId)).data.status == 'DRIVER_ASSIGNED')
+        || (isAuthenticated() && request.resource.data.activeRideId == null
+          && getAfter(/databases/$(database)/documents/rides/$(resource.data.activeRideId)).data.status in ['SEARCHING','CANCELLED','COMPLETED'])
       );
       allow delete: if isAdmin();
     }
 
-    // Colección: rides/{rideId}
+    // Los tokens no se exponen dentro de perfiles públicos de usuarios o conductores.
+    match /deviceTokens/{userId} {
+      allow create, update: if isOwner(userId)
+        && request.resource.data.keys().hasOnly(['token', 'updatedAtMillis'])
+        && request.resource.data.token is string;
+      allow read, delete: if false;
+    }
+
+    match /passengerTrips/{uid} {
+      allow get: if isOwner(uid);
+      function newTrip() {
+        let ride = getAfter(/databases/$(database)/documents/rides/$(request.resource.data.rideId)).data;
+        return isOwner(uid) && ride.status == 'SEARCHING' && ride.passengerId == uid;
+      }
+      allow create: if newTrip();
+      allow update: if (resource.data.rideId == null && newTrip()) ||
+        (request.resource.data.rideId == null && isAuthenticated() &&
+          getAfter(/databases/$(database)/documents/rides/$(resource.data.rideId)).data.status in ['COMPLETED','CANCELLED']);
+    }
+
     match /rides/{rideId} {
-      // Lectura permitida si el usuario es el pasajero, el conductor asignado o un Admin
       allow read: if isAuthenticated() && (
         resource.data.passengerId == request.auth.uid ||
         resource.data.driverId == request.auth.uid ||
-        isAdmin() ||
-        (isDriver() && resource.data.status == 'SEARCHING')
-      );
-
-      // Pasajeros pueden crear solicitudes con su propio uid
-      allow create: if isAuthenticated() && request.resource.data.passengerId == request.auth.uid;
-
-      // Actualización por Pasajero, Conductor asignado o Admin
-      allow update: if isAuthenticated() && (
-        resource.data.passengerId == request.auth.uid ||
-        resource.data.driverId == request.auth.uid ||
-        (isDriver() && resource.data.status == 'SEARCHING') ||
         isAdmin()
       );
-
+      allow create: if isPassenger()
+        && request.resource.data.fixedFare == true
+        && request.resource.data.estimatedFare is number && request.resource.data.estimatedFare > 0
+        && getAfter(/databases/$(database)/documents/passengerTrips/$(request.auth.uid)).data.rideId == rideId
+        && request.resource.data.id == rideId
+        && request.resource.data.passengerId == request.auth.uid
+        && request.resource.data.status == 'SEARCHING'
+        && request.resource.data.driverId == null
+        && request.resource.data.isRated == false;
+      allow update: if !request.resource.data.diff(resource.data).affectedKeys().hasAny(['estimatedFare','fixedFare','passengerId','id'])
+        && (isAdmin() || isDriverAssignment() || isDriverStatusAdvance() || isPassengerCancellation() || isDriverRelease())
+        && assignmentClosed();
       allow delete: if isAdmin();
     }
 
-    // Colección: ratings/{ratingId}
     match /ratings/{ratingId} {
-      allow read: if isAuthenticated();
-      allow create: if isAuthenticated() && request.resource.data.passengerId == request.auth.uid;
+      allow read: if isOwner(resource.data.driverId) || isOwner(resource.data.passengerId) || isAdmin();
+      allow create: if isPassenger()
+        && ratingId == request.resource.data.rideId
+        && request.resource.data.id == ratingId
+        && request.resource.data.passengerId == request.auth.uid
+        && request.resource.data.score is int
+        && request.resource.data.score >= 1
+        && request.resource.data.score <= 5
+        && exists(/databases/$(database)/documents/rides/$(request.resource.data.rideId))
+        && get(/databases/$(database)/documents/rides/$(request.resource.data.rideId)).data.passengerId == request.auth.uid
+        && get(/databases/$(database)/documents/rides/$(request.resource.data.rideId)).data.driverId == request.resource.data.driverId
+        && get(/databases/$(database)/documents/rides/$(request.resource.data.rideId)).data.status == 'COMPLETED'
+        && get(/databases/$(database)/documents/rides/$(request.resource.data.rideId)).data.isRated == false;
       allow update, delete: if isAdmin();
     }
   }

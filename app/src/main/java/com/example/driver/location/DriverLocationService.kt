@@ -30,8 +30,18 @@ class DriverLocationService : Service() {
     private lateinit var locationService: LocationService
     private val serviceJob = Job()
     private val serviceScope = CoroutineScope(Dispatchers.IO + serviceJob)
+    private var locationUpdatesJob: Job? = null
 
     companion object {
+        private val rollbackScope = CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO)
+        val availabilityError = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
+        const val PERMISSION_MESSAGE = "Activa el permiso de ubicación para recibir ofertas."
+        fun hasPermission(context: android.content.Context): Boolean =
+            listOf(android.Manifest.permission.ACCESS_FINE_LOCATION, android.Manifest.permission.ACCESS_COARSE_LOCATION).any {
+                androidx.core.content.ContextCompat.checkSelfPermission(context, it) ==
+                    android.content.pm.PackageManager.PERMISSION_GRANTED
+            }
+
         const val CHANNEL_ID = "driver_location_channel"
         const val NOTIFICATION_ID = 1001
         const val EXTRA_DRIVER_ID = "extra_driver_id"
@@ -46,18 +56,32 @@ class DriverLocationService : Service() {
     @SuppressLint("ForegroundServiceType")
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val driverId = intent?.getStringExtra(EXTRA_DRIVER_ID) ?: return START_NOT_STICKY
-
-        val notification = buildNotification()
-        startForeground(NOTIFICATION_ID, notification)
-
-        startLocationUpdates(driverId)
-
-        return START_STICKY
+        try {
+            check(hasPermission(this)) { PERMISSION_MESSAGE }
+            startForeground(NOTIFICATION_ID, buildNotification())
+            startLocationUpdates(driverId, startId)
+        } catch (error: RuntimeException) {
+            stopAfterFailure(driverId, startId, error.message ?: "No se pudo iniciar el servicio de ubicación.")
+        }
+        return START_NOT_STICKY
     }
 
-    private fun startLocationUpdates(driverId: String) {
-        serviceScope.launch {
+    private fun startLocationUpdates(driverId: String, startId: Int) {
+        locationUpdatesJob?.cancel()
+        locationUpdatesJob = serviceScope.launch {
+            if (!hasPermission(this@DriverLocationService)) {
+                stopAfterFailure(driverId, startId, PERMISSION_MESSAGE)
+                return@launch
+            }
+            driverRepository.updateOnlineStatus(driverId, true).onFailure {
+                stopAfterFailure(driverId, startId, "No se pudo activar la disponibilidad.")
+                return@launch
+            }
             while (isActive) {
+                if (!hasPermission(this@DriverLocationService)) {
+                    stopAfterFailure(driverId, startId, PERMISSION_MESSAGE)
+                    return@launch
+                }
                 val gpsLocation = locationService.getCurrentGpsLocation()
                 if (gpsLocation != null) {
                     driverRepository.updateLocation(driverId, gpsLocation)
@@ -65,6 +89,16 @@ class DriverLocationService : Service() {
                 delay(10000) // Publicar ubicación cada 10 segundos
             }
         }
+    }
+
+    private fun stopAfterFailure(driverId: String, startId: Int, message: String) {
+        availabilityError.value = message
+        rollbackScope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+            driverRepository.updateOnlineStatus(driverId, false).onFailure {
+                availabilityError.value = "$message No se pudo confirmar la desconexión."
+            }
+        }
+        stopSelfResult(startId)
     }
 
     private fun buildNotification(): Notification {
@@ -91,6 +125,7 @@ class DriverLocationService : Service() {
 
     override fun onDestroy() {
         super.onDestroy()
+        locationUpdatesJob?.cancel()
         serviceJob.cancel()
     }
 

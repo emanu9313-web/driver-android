@@ -16,23 +16,6 @@ class DriverRepositoryImpl @Inject constructor(
     private val firestore: FirebaseFirestore
 ) : DriverRepository {
 
-    override fun observeNearbyOnlineDrivers(): Flow<List<DriverProfile>> = callbackFlow {
-        val subscription = firestore.collection("drivers")
-            .whereEqualTo("isOnline", true)
-            .whereEqualTo("isApproved", true)
-            .addSnapshotListener { snapshot, error ->
-                if (error != null) {
-                    trySend(emptyList())
-                    return@addSnapshotListener
-                }
-                val drivers = snapshot?.documents?.mapNotNull { doc ->
-                    doc.toObject(DriverDto::class.java)?.toDomain()
-                } ?: emptyList()
-                trySend(drivers)
-            }
-        awaitClose { subscription.remove() }
-    }
-
     override fun observeDriverProfile(driverId: String): Flow<DriverProfile?> = callbackFlow {
         val subscription = firestore.collection("drivers").document(driverId)
             .addSnapshotListener { snapshot, error ->
@@ -100,8 +83,11 @@ data class DriverDto(
     val vehicleModel: String = "",
     val vehiclePlate: String = "",
     val vehicleColor: String = "",
+    @get:com.google.firebase.firestore.PropertyName("isOnline")
     val isOnline: Boolean = false,
-    val isApproved: Boolean = true,
+    @get:com.google.firebase.firestore.PropertyName("isApproved")
+    val isApproved: Boolean = false,
+    @get:com.google.firebase.firestore.PropertyName("isSuspended")
     val isSuspended: Boolean = false,
     val ratingAverage: Double = 5.0,
     val ratingCount: Int = 0,

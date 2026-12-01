@@ -1,5 +1,9 @@
 package com.example.driver.ui.screens
 
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -40,8 +44,8 @@ fun ProfileScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(Color(0xFFF8FAFC))
-            .padding(20.dp),
+            .background(MaterialTheme.colorScheme.background)
+            .verticalScroll(rememberScrollState()).padding(20.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Top
     ) {
@@ -49,7 +53,7 @@ fun ProfileScreen(
             text = stringResource(R.string.profile_title),
             fontWeight = FontWeight.Bold,
             fontSize = 22.sp,
-            color = Color(0xFF0F172A)
+            color = MaterialTheme.colorScheme.onSurface
         )
 
         Spacer(modifier = Modifier.height(20.dp))
@@ -57,7 +61,7 @@ fun ProfileScreen(
         currentUser?.let { user ->
             Card(
                 shape = RoundedCornerShape(20.dp),
-                colors = CardDefaults.cardColors(containerColor = Color.White),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                 elevation = CardDefaults.cardElevation(defaultElevation = 4.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
@@ -69,38 +73,40 @@ fun ProfileScreen(
                     ) {
                         Text(
                             text = user.name,
+                            modifier = Modifier.weight(1f),
                             fontWeight = FontWeight.Bold,
                             fontSize = 18.sp,
-                            color = Color(0xFF0F172A)
+                            color = MaterialTheme.colorScheme.onSurface
                         )
                         Surface(
                             shape = RoundedCornerShape(12.dp),
-                            color = Color(0xFFFEF3C7)
+                            color = MaterialTheme.colorScheme.secondaryContainer
                         ) {
                             Text(
-                                text = user.role.name,
+                                text = when (user.role.name) { "ADMIN" -> "Administrador"; "CONDUCTOR" -> "Conductor"; else -> "Pasajero" },
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 12.sp,
-                                color = Color(0xFFD97706)
+                                color = MaterialTheme.colorScheme.primary
                             )
                         }
                     }
 
                     Spacer(modifier = Modifier.height(12.dp))
 
-                    Text(text = "✉️ ${user.email}", fontSize = 14.sp, color = Color.DarkGray)
+                    Text("Correo electrónico", style = MaterialTheme.typography.labelMedium)
+                    Text(text = user.email, fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Spacer(modifier = Modifier.height(6.dp))
-                    Text(text = "📞 ${user.phone}", fontSize = 14.sp, color = Color.DarkGray)
+                    Text("Teléfono", style = MaterialTheme.typography.labelMedium)
+                    Text(text = user.phone, fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
 
             Spacer(modifier = Modifier.height(30.dp))
 
-            Button(
+            OutlinedButton(
                 onClick = { authViewModel.logout() },
                 shape = RoundedCornerShape(14.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFEF4444), contentColor = Color.White),
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(50.dp)

@@ -8,12 +8,20 @@ import com.example.driver.domain.model.RideEstimate
 import com.example.driver.domain.model.ServiceCategory
 import kotlinx.coroutines.flow.Flow
 
+enum class RideReadStatus { LOADING, SERVER, CACHE, ERROR }
+
+data class RideRead<T>(
+    val data: T? = null,
+    val status: RideReadStatus = RideReadStatus.LOADING,
+    val message: String? = null
+)
+
 interface RideRepository {
-    fun observeActiveRideForPassenger(passengerId: String): Flow<Ride?>
-    fun observePendingRidesForDriver(): Flow<List<Ride>>
-    fun observeActiveRideForDriver(driverId: String): Flow<Ride?>
-    fun observePassengerHistory(passengerId: String): Flow<List<Ride>>
-    fun observeDriverHistory(driverId: String): Flow<List<Ride>>
+    fun observeActiveRideForPassenger(passengerId: String): Flow<RideRead<Ride>>
+    fun observePendingRidesForDriver(): Flow<RideRead<List<Ride>>>
+    fun observeActiveRideForDriver(driverId: String): Flow<RideRead<Ride>>
+    fun observePassengerHistory(passengerId: String): Flow<RideRead<List<Ride>>>
+    fun observeDriverHistory(driverId: String): Flow<RideRead<List<Ride>>>
     fun observeAllRidesAdmin(): Flow<List<Ride>>
 
     suspend fun requestRide(
@@ -28,6 +36,7 @@ interface RideRepository {
 
     suspend fun acceptRide(rideId: String, driverId: String): Result<Unit>
     suspend fun updateRideStatus(rideId: String, nextStatus: RideStatus): Result<Unit>
+    suspend fun releaseRide(rideId: String): Result<Unit>
     suspend fun cancelRide(rideId: String, reason: String): Result<Unit>
     suspend fun submitRating(rating: Rating): Result<Unit>
 }

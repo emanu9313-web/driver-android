@@ -16,3 +16,6 @@ local.properties
 
 /Modular-Architecture-Hexagonal-Demo-Project/
 .idea/
+/functions/node_modules/
+/functions/lib/
+/firestore-debug.log

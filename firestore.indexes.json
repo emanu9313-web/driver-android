@@ -6,6 +6,7 @@
       "fields": [
         { "fieldPath": "isOnline", "order": "ASCENDING" },
         { "fieldPath": "isApproved", "order": "ASCENDING" },
+        { "fieldPath": "isSuspended", "order": "ASCENDING" },
         { "fieldPath": "location.geohash", "order": "ASCENDING" }
       ]
     },

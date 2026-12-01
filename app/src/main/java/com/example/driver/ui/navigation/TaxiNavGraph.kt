@@ -1,5 +1,11 @@
 package com.example.driver.ui.navigation
 
+import androidx.compose.foundation.layout.Column
+import com.example.driver.domain.model.Ride
+import com.example.driver.domain.repository.RideRead
+import com.example.driver.domain.repository.RideReadStatus
+import com.example.driver.ui.components.RideReadNotice
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
@@ -27,6 +33,7 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.example.driver.domain.model.UserRole
 import com.example.driver.ui.screens.DriverControlScreen
+import com.example.driver.ui.screens.AdminScreen
 import com.example.driver.ui.screens.HistoryScreen
 import com.example.driver.ui.screens.LoginScreen
 import com.example.driver.ui.screens.PassengerScreen
@@ -68,7 +75,7 @@ fun TaxiNavGraph(
         bottomBar = {
             if (showBottomBar) {
                 NavigationBar(
-                    containerColor = Color.White,
+                    containerColor = MaterialTheme.colorScheme.surface,
                     tonalElevation = 8.dp
                 ) {
                     val homeRoute = when (currentUser?.role) {
@@ -79,37 +86,37 @@ fun TaxiNavGraph(
 
                     NavigationBarItem(
                         selected = currentRoute == homeRoute,
-                        onClick = { navController.navigate(homeRoute) { popUpTo(homeRoute) { inclusive = true } } },
+                        onClick = { navController.navigate(homeRoute) { launchSingleTop = true; popUpTo(homeRoute) } },
                         icon = { Icon(Icons.Default.Home, contentDescription = "Inicio") },
                         label = { Text("Inicio", fontWeight = if (currentRoute == homeRoute) FontWeight.Bold else FontWeight.Normal) },
                         colors = NavigationBarItemDefaults.colors(
-                            indicatorColor = Color(0xFFFEF08A),
-                            selectedIconColor = Color(0xFFD97706),
-                            selectedTextColor = Color(0xFFD97706)
+                            indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                            selectedIconColor = MaterialTheme.colorScheme.primary,
+                            selectedTextColor = MaterialTheme.colorScheme.primary
                         )
                     )
 
                     NavigationBarItem(
                         selected = currentRoute == Screen.History.route,
-                        onClick = { navController.navigate(Screen.History.route) },
+                        onClick = { navController.navigate(Screen.History.route) { launchSingleTop = true; popUpTo(homeRoute) } },
                         icon = { Icon(Icons.Default.History, contentDescription = "Historial") },
                         label = { Text("Historial", fontWeight = if (currentRoute == Screen.History.route) FontWeight.Bold else FontWeight.Normal) },
                         colors = NavigationBarItemDefaults.colors(
-                            indicatorColor = Color(0xFFFEF08A),
-                            selectedIconColor = Color(0xFFD97706),
-                            selectedTextColor = Color(0xFFD97706)
+                            indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                            selectedIconColor = MaterialTheme.colorScheme.primary,
+                            selectedTextColor = MaterialTheme.colorScheme.primary
                         )
                     )
 
                     NavigationBarItem(
                         selected = currentRoute == Screen.Profile.route,
-                        onClick = { navController.navigate(Screen.Profile.route) },
+                        onClick = { navController.navigate(Screen.Profile.route) { launchSingleTop = true; popUpTo(homeRoute) } },
                         icon = { Icon(Icons.Default.Person, contentDescription = "Perfil") },
                         label = { Text("Perfil", fontWeight = if (currentRoute == Screen.Profile.route) FontWeight.Bold else FontWeight.Normal) },
                         colors = NavigationBarItemDefaults.colors(
-                            indicatorColor = Color(0xFFFEF08A),
-                            selectedIconColor = Color(0xFFD97706),
-                            selectedTextColor = Color(0xFFD97706)
+                            indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                            selectedIconColor = MaterialTheme.colorScheme.primary,
+                            selectedTextColor = MaterialTheme.colorScheme.primary
                         )
                     )
                 }
@@ -147,16 +154,36 @@ fun TaxiNavGraph(
 
             composable(Screen.AdminHome.route) {
                 val adminViewModel: AdminViewModel = hiltViewModel()
-                DriverControlScreen(viewModel = hiltViewModel())
+                AdminScreen(viewModel = adminViewModel)
             }
 
             composable(Screen.History.route) {
-                HistoryScreen(viewModel = hiltViewModel())
+                when (currentUser?.role) {
+                    UserRole.ADMIN -> HistoryScreen(hiltViewModel<AdminViewModel>().allRides.collectAsState().value)
+                    UserRole.CONDUCTOR -> {
+                        val vm = hiltViewModel<DriverViewModel>()
+                        RideHistory(vm.driverHistory.collectAsState().value, vm::retryRideReads)
+                    }
+                    else -> {
+                        val vm = hiltViewModel<PassengerViewModel>()
+                        RideHistory(vm.passengerHistory.collectAsState().value, vm::retryRideReads)
+                    }
+                }
             }
 
             composable(Screen.Profile.route) {
                 ProfileScreen(authViewModel = authViewModel)
             }
+        }
+    }
+}
+
+@Composable
+private fun RideHistory(read: RideRead<List<Ride>>, retry: () -> Unit) {
+    Column {
+        RideReadNotice("historial", read, retry)
+        if (!read.data.isNullOrEmpty() || read.status == RideReadStatus.SERVER) {
+            HistoryScreen(read.data.orEmpty())
         }
     }
 }

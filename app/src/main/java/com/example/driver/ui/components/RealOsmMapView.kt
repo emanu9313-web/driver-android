@@ -1,9 +1,14 @@
 package com.example.driver.ui.components
 
+import androidx.compose.material3.MaterialTheme
 import android.content.Context
-import android.graphics.Color as AndroidColor
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
+import android.graphics.Typeface
 import android.graphics.Paint
-import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.BitmapDrawable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -20,10 +25,12 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.*
+import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -32,12 +39,16 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
+import com.example.driver.ui.theme.Charcoal
+import com.example.driver.ui.theme.Ivory
+import com.example.driver.ui.theme.MarbleWhite
+import com.example.driver.ui.theme.Stone
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
-import com.example.driver.domain.model.DriverProfile
 import com.example.driver.domain.model.GeoLocation
 import org.osmdroid.config.Configuration
 import org.osmdroid.events.MapEventsReceiver
@@ -71,7 +82,6 @@ fun RealOsmMapView(
     pickupLocation: GeoLocation,
     destinationLocation: GeoLocation,
     taxiLocation: GeoLocation?,
-    nearbyDrivers: List<DriverProfile> = emptyList(),
     routePoints: List<GeoLocation> = emptyList(),
     tripProgressRatio: Float = 0f,
     etaMinutes: Int? = null,
@@ -88,12 +98,14 @@ fun RealOsmMapView(
         label = "progress"
     )
 
+    val currentMapClick by androidx.compose.runtime.rememberUpdatedState(onMapClick)
     val mapView = remember {
         val prefs = context.getSharedPreferences("osmdroid_map_prefs", Context.MODE_PRIVATE)
         Configuration.getInstance().load(context, prefs)
         Configuration.getInstance().userAgentValue = "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Mobile Safari/537.36"
         MapView(context).apply {
             setTileSource(ESRI_WORLD_STREET_TILE_SOURCE)
+            overlayManager.tilesOverlay.setColorFilter(ColorMatrixColorFilter(ColorMatrix().apply { setSaturation(0f) }))
             setMultiTouchControls(true)
             controller.setZoom(15.0)
             controller.setCenter(OsmGeoPoint(pickupLocation.latitude, pickupLocation.longitude))
@@ -106,39 +118,27 @@ fun RealOsmMapView(
         }
     }
 
-    LaunchedEffect(pickupLocation, destinationLocation, taxiLocation, nearbyDrivers, routePoints, animatedProgress) {
+    LaunchedEffect(pickupLocation, destinationLocation, taxiLocation, routePoints, animatedProgress) {
         mapView.overlays.clear()
 
         val pickupOsm = OsmGeoPoint(pickupLocation.latitude, pickupLocation.longitude)
         val destOsm = OsmGeoPoint(destinationLocation.latitude, destinationLocation.longitude)
 
-        // 1. Dibujar Taxis Cercanos Disponibles
-        nearbyDrivers.forEach { driver ->
-            val driverOsm = OsmGeoPoint(driver.location.latitude, driver.location.longitude)
-            val driverMarker = Marker(mapView).apply {
-                position = driverOsm
-                title = "Taxi: ${driver.name} (${driver.vehiclePlate})"
-                setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_CENTER)
-                icon = createCustomCircleDrawable(AndroidColor.parseColor("#F59E0B"))
-            }
-            mapView.overlays.add(driverMarker)
-        }
-
-        // 2. Marcador de Origen (Verde)
+        // Punto de recogida
         val pickupMarker = Marker(mapView).apply {
             position = pickupOsm
             title = "Origen: ${pickupLocation.addressName}"
             setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_BOTTOM)
-            icon = createCustomCircleDrawable(AndroidColor.parseColor("#16A34A"))
+            icon = mapMarker(context, "O", Ivory, Charcoal)
         }
         mapView.overlays.add(pickupMarker)
 
-        // 3. Marcador de Destino (Rojo)
+        // Destino
         val destMarker = Marker(mapView).apply {
             position = destOsm
             title = "Destino: ${destinationLocation.addressName}"
             setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_BOTTOM)
-            icon = createCustomCircleDrawable(AndroidColor.parseColor("#DC2626"))
+            icon = mapMarker(context, "D", Charcoal, MarbleWhite)
         }
         mapView.overlays.add(destMarker)
 
@@ -146,11 +146,11 @@ fun RealOsmMapView(
         if (routePoints.size >= 2) {
             val polyline = Polyline(mapView).apply {
                 routePoints.forEach { addPoint(OsmGeoPoint(it.latitude, it.longitude)) }
-                outlinePaint.color = AndroidColor.parseColor("#0284C7")
+                outlinePaint.color = Charcoal.toArgb()
                 outlinePaint.strokeWidth = 14f
                 outlinePaint.strokeCap = Paint.Cap.ROUND
             }
-            mapView.overlays.add(polyline)
+            mapView.overlays.add(0, polyline)
         }
 
         // 5. Marcador del Taxi en Movimiento Asignado
@@ -160,7 +160,7 @@ fun RealOsmMapView(
                 position = taxiOsm
                 title = "Taxi Asignado"
                 setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_CENTER)
-                icon = createCustomCircleDrawable(AndroidColor.parseColor("#EAB308"))
+                icon = mapMarker(context, "T", Charcoal, MarbleWhite)
             }
             mapView.overlays.add(taxiMarker)
         }
@@ -170,7 +170,7 @@ fun RealOsmMapView(
             val eventsOverlay = MapEventsOverlay(object : MapEventsReceiver {
                 override fun singleTapConfirmedHelper(p: OsmGeoPoint?): Boolean {
                     if (p != null) {
-                        onMapClick(GeoLocation(p.latitude, p.longitude, "Ubicación seleccionada"))
+                        currentMapClick?.invoke(GeoLocation(p.latitude, p.longitude, "%.5f, %.5f".format(java.util.Locale.ROOT, p.latitude, p.longitude)))
                     }
                     return true
                 }
@@ -202,13 +202,13 @@ fun RealOsmMapView(
 
         Surface(
             modifier = Modifier.align(Alignment.BottomStart).padding(10.dp),
-            color = Color.White.copy(alpha = 0.88f),
+            color = MaterialTheme.colorScheme.surface,
             shape = RoundedCornerShape(6.dp)
         ) {
             Text(
                 text = "© Esri · OpenStreetMap contributors · rutas OSRM",
                 modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
-                color = Color(0xFF334155),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
                 fontSize = 10.sp
             )
         }
@@ -223,12 +223,12 @@ fun RealOsmMapView(
             if (onMyLocationClick != null) {
                 Surface(
                     shape = CircleShape,
-                    color = Color(0xFF0F172A),
+                    color = MaterialTheme.colorScheme.primary,
                     shadowElevation = 6.dp,
-                    modifier = Modifier.size(46.dp)
+                    modifier = Modifier.size(48.dp)
                 ) {
                     IconButton(onClick = onMyLocationClick) {
-                        Text(text = "🎯", fontSize = 20.sp)
+                        Icon(Icons.Outlined.MyLocation, "Usar mi ubicación como origen", tint = MaterialTheme.colorScheme.onPrimary)
                     }
                 }
                 Spacer(modifier = Modifier.height(12.dp))
@@ -236,21 +236,21 @@ fun RealOsmMapView(
 
             Surface(
                 shape = RoundedCornerShape(14.dp),
-                color = Color.White,
+                color = MaterialTheme.colorScheme.surface,
                 shadowElevation = 6.dp
             ) {
                 Column {
                     IconButton(onClick = { mapView.controller.zoomIn() }) {
-                        Text(text = "+", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = Color.DarkGray)
+                        Icon(Icons.Outlined.Add, "Acercar mapa")
                     }
                     Spacer(
                         modifier = Modifier
                             .width(28.dp)
                             .height(1.dp)
-                            .background(Color.LightGray)
+                            .background(MaterialTheme.colorScheme.outlineVariant)
                     )
                     IconButton(onClick = { mapView.controller.zoomOut() }) {
-                        Text(text = "-", fontSize = 26.sp, fontWeight = FontWeight.Bold, color = Color.DarkGray)
+                        Icon(Icons.Outlined.Remove, "Alejar mapa")
                     }
                 }
             }
@@ -260,7 +260,7 @@ fun RealOsmMapView(
         if (etaMinutes != null && distanceKm != null) {
             Card(
                 shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = Color(0xFF0F172A)),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
                 elevation = CardDefaults.cardElevation(defaultElevation = 8.dp),
                 modifier = Modifier
                     .align(Alignment.TopCenter)
@@ -273,24 +273,24 @@ fun RealOsmMapView(
                     Box(
                         modifier = Modifier
                             .size(10.dp)
-                            .background(Color(0xFF22C55E), CircleShape)
+                            .background(MaterialTheme.colorScheme.onPrimaryContainer, CircleShape)
                     )
                     Spacer(modifier = Modifier.width(10.dp))
                     Text(
-                        text = "Llegada estimada: ",
-                        color = Color.White.copy(alpha = 0.8f),
+                        text = "Trayecto: ",
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
                         fontSize = 13.sp
                     )
                     Text(
                         text = "$etaMinutes min",
-                        color = Color(0xFFFACC15),
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
                         fontWeight = FontWeight.Bold,
                         fontSize = 14.sp
                     )
                     Spacer(modifier = Modifier.width(12.dp))
                     Text(
                         text = "• ${String.format(java.util.Locale.US, "%.1f", distanceKm)} km",
-                        color = Color.White,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
                         fontWeight = FontWeight.Medium,
                         fontSize = 13.sp
                     )
@@ -300,11 +300,20 @@ fun RealOsmMapView(
     }
 }
 
-private fun createCustomCircleDrawable(colorInt: Int): android.graphics.drawable.Drawable {
-    return GradientDrawable().apply {
-        shape = GradientDrawable.OVAL
-        setColor(colorInt)
-        setStroke(4, AndroidColor.WHITE)
-        setSize(65, 65)
-    }
+private fun mapMarker(context: Context, label: String, fill: Color, ink: Color): BitmapDrawable {
+    val size = (28 * context.resources.displayMetrics.density).toInt()
+    val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+    val canvas = Canvas(bitmap)
+    val center = size / 2f
+    val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    paint.color = ink.toArgb()
+    canvas.drawCircle(center, center, center, paint)
+    paint.color = fill.toArgb()
+    canvas.drawCircle(center, center, center * 0.86f, paint)
+    paint.color = ink.toArgb()
+    paint.textAlign = Paint.Align.CENTER
+    paint.typeface = Typeface.DEFAULT_BOLD
+    paint.textSize = size * 0.52f
+    canvas.drawText(label, center, center - (paint.ascent() + paint.descent()) / 2f, paint)
+    return BitmapDrawable(context.resources, bitmap)
 }

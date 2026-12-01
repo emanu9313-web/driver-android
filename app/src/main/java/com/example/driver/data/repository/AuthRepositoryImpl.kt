@@ -26,15 +26,16 @@ class AuthRepositoryImpl @Inject constructor(
         get() = auth.currentUser?.uid
 
     override fun observeAuthState(): Flow<User?> = callbackFlow {
+        var profileListener: com.google.firebase.firestore.ListenerRegistration? = null
         val listener = FirebaseAuth.AuthStateListener { firebaseAuth ->
+            profileListener?.remove()
             val uid = firebaseAuth.currentUser?.uid
             if (uid == null) {
                 trySend(null)
             } else {
-                firestore.collection("users").document(uid)
+                profileListener = firestore.collection("users").document(uid)
                     .addSnapshotListener { snapshot, error ->
-                        if (error != null) {
-                            trySend(null)
+                        if (error != null || auth.currentUser?.uid != uid) {
                             return@addSnapshotListener
                         }
                         if (snapshot != null && snapshot.exists()) {
@@ -47,7 +48,7 @@ class AuthRepositoryImpl @Inject constructor(
             }
         }
         auth.addAuthStateListener(listener)
-        awaitClose { auth.removeAuthStateListener(listener) }
+        awaitClose { profileListener?.remove(); auth.removeAuthStateListener(listener) }
     }
 
     override suspend fun login(email: String, pass: String): Result<User> = runCatching {
@@ -111,11 +112,9 @@ class AuthRepositoryImpl @Inject constructor(
     private suspend fun synchronizeMessagingToken(uid: String) {
         try {
             val token = messaging.token.await()
-            val userRef = firestore.collection("users").document(uid)
-            userRef.update("fcmToken", token).await()
-            if (userRef.get().await().getString("role") == UserRole.CONDUCTOR.name) {
-                firestore.collection("drivers").document(uid).update("fcmToken", token).await()
-            }
+            firestore.collection("deviceTokens").document(uid)
+                .set(mapOf("token" to token, "updatedAtMillis" to System.currentTimeMillis()))
+                .await()
         } catch (error: Exception) {
             Log.w("TaxiGO", "No se pudo sincronizar el token de notificaciones", error)
         }
@@ -126,6 +125,11 @@ class AuthRepositoryImpl @Inject constructor(
         val userDto = snapshot.toObject(UserDto::class.java)
             ?: throw IllegalStateException("Perfil de usuario no encontrado")
         userDto.toDomain()
+    }
+
+    override suspend fun resetPassword(email: String): Result<Unit> = runCatching {
+        auth.sendPasswordResetEmail(email).await()
+        Unit
     }
 
     override suspend fun logout() {

@@ -14,14 +14,8 @@ class TaxiFirebaseMessagingService : FirebaseMessagingService() {
     override fun onNewToken(token: String) {
         val user = FirebaseAuth.getInstance().currentUser ?: return
         val firestore = FirebaseFirestore.getInstance()
-        val userRef = firestore.collection("users").document(user.uid)
-        userRef.update("fcmToken", token).addOnSuccessListener {
-            userRef.get().addOnSuccessListener { snapshot ->
-                if (snapshot.getString("role") == "CONDUCTOR") {
-                    firestore.collection("drivers").document(user.uid).update("fcmToken", token)
-                }
-            }
-        }
+        firestore.collection("deviceTokens").document(user.uid)
+            .set(mapOf("token" to token, "updatedAtMillis" to System.currentTimeMillis()))
     }
 
     override fun onMessageReceived(message: RemoteMessage) {

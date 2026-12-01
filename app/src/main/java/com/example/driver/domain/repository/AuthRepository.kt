@@ -19,5 +19,6 @@ interface AuthRepository {
         vehicleColor: String = ""
     ): Result<User>
     suspend fun getUserProfile(uid: String): Result<User>
+    suspend fun resetPassword(email: String): Result<Unit>
     suspend fun logout()
 }

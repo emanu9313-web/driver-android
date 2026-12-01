@@ -35,6 +35,8 @@ data class Ride(
     val driverLocation: GeoLocation? = null,
     val category: ServiceCategory = ServiceCategory.STANDARD,
     val status: RideStatus = RideStatus.SEARCHING,
+    val fixedFare: Boolean = false,
+    val completedAtMillis: Long? = null,
     val estimatedFare: Double = 0.0,
     val estimatedDistanceKm: Double = 0.0,
     val estimatedEtaSeconds: Long = 0,

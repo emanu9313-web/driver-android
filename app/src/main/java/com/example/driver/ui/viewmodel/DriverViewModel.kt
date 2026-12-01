@@ -1,6 +1,10 @@
 package com.example.driver.ui.viewmodel
 
-import androidx.lifecycle.ViewModel
+import kotlinx.coroutines.flow.map
+import android.app.Application
+import android.content.Intent
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.driver.domain.model.DriverProfile
 import com.example.driver.domain.model.GeoLocation
@@ -9,6 +13,7 @@ import com.example.driver.domain.model.RideStatus
 import com.example.driver.domain.repository.AuthRepository
 import com.example.driver.domain.repository.DriverRepository
 import com.example.driver.domain.repository.RideRepository
+import com.example.driver.location.DriverLocationService
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.SharingStarted
@@ -22,10 +27,11 @@ import javax.inject.Inject
 @OptIn(ExperimentalCoroutinesApi::class)
 @HiltViewModel
 class DriverViewModel @Inject constructor(
+    application: Application,
     private val authRepository: AuthRepository,
     private val driverRepository: DriverRepository,
     private val rideRepository: RideRepository
-) : ViewModel() {
+) : AndroidViewModel(application) {
 
     val currentDriverId: String? get() = authRepository.currentUserId
 
@@ -38,31 +44,36 @@ class DriverViewModel @Inject constructor(
             }
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
-    val activeRide: StateFlow<Ride?> = authRepository.observeAuthState()
-        .flatMapLatest { user ->
-            if (user != null) {
-                rideRepository.observeActiveRideForDriver(user.uid)
-            } else {
-                flowOf(null)
-            }
-        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
-
-    val pendingRides: StateFlow<List<Ride>> = rideRepository.observePendingRidesForDriver()
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
-
-    val driverHistory: StateFlow<List<Ride>> = authRepository.observeAuthState()
-        .flatMapLatest { user ->
-            if (user != null) {
-                rideRepository.observeDriverHistory(user.uid)
-            } else {
-                flowOf(emptyList())
-            }
-        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    private val subscriptions = RideSubscriptions(viewModelScope)
+    private val owner = authRepository.observeAuthState().map { it?.uid }
+    fun retryRideReads() = subscriptions.retry()
+    val activeRide = subscriptions.observe(owner, rideRepository::observeActiveRideForDriver)
+    val driverHistory = subscriptions.observe(owner, rideRepository::observeDriverHistory)
+    val pendingRides = subscriptions.observe(driverProfile.map { driver ->
+        driver?.takeIf { it.isOnline && it.isApproved && !it.isSuspended }?.uid
+    }) { rideRepository.observePendingRidesForDriver() }
 
     fun toggleOnlineStatus(isOnline: Boolean) {
         val driverId = currentDriverId ?: return
+        val app = getApplication<Application>()
+        val intent = Intent(app, DriverLocationService::class.java)
+            .putExtra(DriverLocationService.EXTRA_DRIVER_ID, driverId)
+        if (isOnline && DriverLocationService.hasPermission(app)) {
+            DriverLocationService.availabilityError.value = null
+            try {
+                ContextCompat.startForegroundService(app, intent)
+                return
+            } catch (error: RuntimeException) {
+                DriverLocationService.availabilityError.value = "No se pudo iniciar la ubicación del conductor."
+            }
+        } else if (isOnline) {
+            DriverLocationService.availabilityError.value = DriverLocationService.PERMISSION_MESSAGE
+        }
+        app.stopService(intent)
         viewModelScope.launch {
-            driverRepository.updateOnlineStatus(driverId, isOnline)
+            driverRepository.updateOnlineStatus(driverId, false).onFailure {
+                actionError.value = it.localizedMessage
+            }
         }
     }
 
@@ -73,10 +84,23 @@ class DriverViewModel @Inject constructor(
         }
     }
 
+    val actionError = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
+
+    fun releaseRide(rideId: String) {
+        viewModelScope.launch {
+            actionError.value = rideRepository.releaseRide(rideId).exceptionOrNull()?.localizedMessage
+        }
+    }
+
     fun acceptRide(rideId: String) {
+        if (!DriverLocationService.hasPermission(getApplication())) {
+            toggleOnlineStatus(false)
+            actionError.value = DriverLocationService.PERMISSION_MESSAGE
+            return
+        }
         val driverId = currentDriverId ?: return
         viewModelScope.launch {
-            rideRepository.acceptRide(rideId, driverId)
+            actionError.value = rideRepository.acceptRide(rideId, driverId).exceptionOrNull()?.localizedMessage
         }
     }
 
@@ -90,7 +114,7 @@ class DriverViewModel @Inject constructor(
             else -> ride.status
         }
         viewModelScope.launch {
-            rideRepository.updateRideStatus(ride.id, nextStatus)
+            actionError.value = rideRepository.updateRideStatus(ride.id, nextStatus).exceptionOrNull()?.localizedMessage
         }
     }
 }

@@ -1,5 +1,6 @@
 package com.example.driver.ui.screens
 
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -37,6 +38,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.driver.ui.components.AccountForm
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.material.icons.outlined.VisibilityOff
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import com.example.driver.R
 import com.example.driver.domain.model.UserRole
 import com.example.driver.ui.viewmodel.AuthViewModel
@@ -59,193 +69,173 @@ fun RegisterScreen(
     var vehiclePlate by remember { mutableStateOf("") }
     var vehicleColor by remember { mutableStateOf("") }
 
-    Box(
-        modifier = modifier
-            .fillMaxSize()
-            .background(Color(0xFF0F172A)),
-        contentAlignment = Alignment.Center
-    ) {
-        Surface(
-            shape = RoundedCornerShape(24.dp),
-            color = Color.White,
-            shadowElevation = 12.dp,
-            modifier = Modifier
-                .fillMaxWidth(0.92f)
-                .padding(vertical = 24.dp)
+    var showPassword by remember { mutableStateOf(false) }
+    AccountForm(stringResource(R.string.register_title), modifier) {
+        // Selector de Rol
+        Text(text = stringResource(R.string.role_label), fontSize = 13.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Spacer(modifier = Modifier.height(6.dp))
+
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth()
         ) {
-            Column(
-                modifier = Modifier
-                    .padding(24.dp)
-                    .verticalScroll(rememberScrollState()),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
+            FilterChip(
+                selected = role == UserRole.PASAJERO,
+                onClick = { role = UserRole.PASAJERO },
+                label = { Text("Pedir viajes") }
+            )
+            FilterChip(
+                selected = role == UserRole.CONDUCTOR,
+                onClick = { role = UserRole.CONDUCTOR },
+                label = { Text("Conducir") }
+            )
+        }
+
+        Spacer(modifier = Modifier.height(12.dp))
+
+        OutlinedTextField(
+            value = name,
+            onValueChange = { name = it },
+            label = { Text(stringResource(R.string.name_label)) },
+            singleLine = true,
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier.fillMaxWidth()
+        )
+
+        Spacer(modifier = Modifier.height(8.dp))
+
+        OutlinedTextField(
+            value = email,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+            onValueChange = { email = it },
+            label = { Text(stringResource(R.string.email_label)) },
+            singleLine = true,
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier.fillMaxWidth()
+        )
+
+        Spacer(modifier = Modifier.height(8.dp))
+
+        OutlinedTextField(
+            value = phone,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+            onValueChange = { phone = it },
+            label = { Text(stringResource(R.string.phone_label)) },
+            singleLine = true,
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier.fillMaxWidth()
+        )
+
+        Spacer(modifier = Modifier.height(8.dp))
+
+        OutlinedTextField(
+            value = password,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+            onValueChange = { password = it },
+            label = { Text(stringResource(R.string.password_label)) },
+            singleLine = true,
+            visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+            trailingIcon = {
+                IconButton(onClick = { showPassword = !showPassword }) {
+                    Icon(if (showPassword) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                        if (showPassword) "Ocultar contraseña" else "Mostrar contraseña")
+                }
+            },
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier.fillMaxWidth()
+        )
+
+        if (role == UserRole.CONDUCTOR) {
+            Spacer(modifier = Modifier.height(12.dp))
+            Text(text = "Datos del vehículo", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+            Spacer(modifier = Modifier.height(6.dp))
+
+            OutlinedTextField(
+                value = vehicleModel,
+                onValueChange = { vehicleModel = it },
+                label = { Text(stringResource(R.string.vehicle_model_label)) },
+                singleLine = true,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            OutlinedTextField(
+                value = vehiclePlate,
+                onValueChange = { vehiclePlate = it },
+                label = { Text(stringResource(R.string.vehicle_plate_label)) },
+                singleLine = true,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            OutlinedTextField(
+                value = vehicleColor,
+                onValueChange = { vehicleColor = it },
+                label = { Text(stringResource(R.string.vehicle_color_label)) },
+                singleLine = true,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+
+        if (uiState.error != null) {
+            Spacer(modifier = Modifier.height(10.dp))
+            Text(
+                text = uiState.error!!,
+                color = MaterialTheme.colorScheme.error,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium
+            )
+        }
+
+        Spacer(modifier = Modifier.height(18.dp))
+
+        Button(
+            onClick = {
+                viewModel.register(
+                    email = email.trim(),
+                    pass = password,
+                    name = name,
+                    phone = phone,
+                    role = role,
+                    vehicleModel = vehicleModel,
+                    vehiclePlate = vehiclePlate,
+                    vehicleColor = vehicleColor
+                )
+            },
+            enabled = !uiState.isLoading,
+            shape = RoundedCornerShape(12.dp),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = MaterialTheme.colorScheme.primary,
+                contentColor = MaterialTheme.colorScheme.onPrimary
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(50.dp)
+        ) {
+            if (uiState.isLoading) {
+                CircularProgressIndicator(color = MaterialTheme.colorScheme.onPrimary)
+            } else {
                 Text(
-                    text = stringResource(R.string.register_title),
+                    text = stringResource(R.string.register_button),
                     fontWeight = FontWeight.Bold,
-                    fontSize = 22.sp,
-                    color = Color(0xFF0F172A)
+                    fontSize = 16.sp
                 )
-
-                Spacer(modifier = Modifier.height(16.dp))
-
-                // Selector de Rol
-                Text(text = stringResource(R.string.role_label), fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Color.Gray)
-                Spacer(modifier = Modifier.height(6.dp))
-
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    FilterChip(
-                        selected = role == UserRole.PASAJERO,
-                        onClick = { role = UserRole.PASAJERO },
-                        label = { Text("Pasajero") }
-                    )
-                    FilterChip(
-                        selected = role == UserRole.CONDUCTOR,
-                        onClick = { role = UserRole.CONDUCTOR },
-                        label = { Text("Conductor") }
-                    )
-                }
-
-                Spacer(modifier = Modifier.height(12.dp))
-
-                OutlinedTextField(
-                    value = name,
-                    onValueChange = { name = it },
-                    label = { Text(stringResource(R.string.name_label)) },
-                    singleLine = true,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                Spacer(modifier = Modifier.height(8.dp))
-
-                OutlinedTextField(
-                    value = email,
-                    onValueChange = { email = it },
-                    label = { Text(stringResource(R.string.email_label)) },
-                    singleLine = true,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                Spacer(modifier = Modifier.height(8.dp))
-
-                OutlinedTextField(
-                    value = phone,
-                    onValueChange = { phone = it },
-                    label = { Text(stringResource(R.string.phone_label)) },
-                    singleLine = true,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                Spacer(modifier = Modifier.height(8.dp))
-
-                OutlinedTextField(
-                    value = password,
-                    onValueChange = { password = it },
-                    label = { Text(stringResource(R.string.password_label)) },
-                    singleLine = true,
-                    visualTransformation = PasswordVisualTransformation(),
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                if (role == UserRole.CONDUCTOR) {
-                    Spacer(modifier = Modifier.height(12.dp))
-                    Text(text = "Datos del Vehículo", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Color(0xFFD97706))
-                    Spacer(modifier = Modifier.height(6.dp))
-
-                    OutlinedTextField(
-                        value = vehicleModel,
-                        onValueChange = { vehicleModel = it },
-                        label = { Text(stringResource(R.string.vehicle_model_label)) },
-                        singleLine = true,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-
-                    Spacer(modifier = Modifier.height(8.dp))
-
-                    OutlinedTextField(
-                        value = vehiclePlate,
-                        onValueChange = { vehiclePlate = it },
-                        label = { Text(stringResource(R.string.vehicle_plate_label)) },
-                        singleLine = true,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-
-                    Spacer(modifier = Modifier.height(8.dp))
-
-                    OutlinedTextField(
-                        value = vehicleColor,
-                        onValueChange = { vehicleColor = it },
-                        label = { Text(stringResource(R.string.vehicle_color_label)) },
-                        singleLine = true,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-
-                if (uiState.error != null) {
-                    Spacer(modifier = Modifier.height(10.dp))
-                    Text(
-                        text = uiState.error!!,
-                        color = Color(0xFFEF4444),
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Medium
-                    )
-                }
-
-                Spacer(modifier = Modifier.height(18.dp))
-
-                Button(
-                    onClick = {
-                        viewModel.register(
-                            email = email,
-                            pass = password,
-                            name = name,
-                            phone = phone,
-                            role = role,
-                            vehicleModel = vehicleModel,
-                            vehiclePlate = vehiclePlate,
-                            vehicleColor = vehicleColor
-                        )
-                    },
-                    enabled = !uiState.isLoading,
-                    shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = Color(0xFFF59E0B),
-                        contentColor = Color(0xFF0F172A)
-                    ),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(50.dp)
-                ) {
-                    if (uiState.isLoading) {
-                        CircularProgressIndicator(color = Color(0xFF0F172A))
-                    } else {
-                        Text(
-                            text = stringResource(R.string.register_button),
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 16.sp
-                        )
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(10.dp))
-
-                TextButton(onClick = onNavigateToLogin) {
-                    Text(
-                        text = stringResource(R.string.has_account_prompt),
-                        color = Color(0xFF0284C7),
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
             }
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        TextButton(onClick = onNavigateToLogin) {
+            Text(
+                text = stringResource(R.string.has_account_prompt),
+                color = MaterialTheme.colorScheme.primary,
+                fontWeight = FontWeight.SemiBold
+            )
         }
     }
 }

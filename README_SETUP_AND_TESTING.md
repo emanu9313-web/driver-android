@@ -8,12 +8,13 @@ La aplicación Android está escrita en Kotlin y usa Jetpack Compose. Se organiz
 
 El backend está en `functions/src/index.ts`:
 
-- `onRequestCreated`: al crearse `rides/{rideId}`, pide a OSRM una ruta vial con alternativas y elige la de menor distancia entre las devueltas. Calcula tarifa, distancia y duración; si OSRM falla, guarda una estimación Haversine y un ETA aproximado. Luego notifica por FCM a conductores aprobados y disponibles a menos de 15 km en distancia directa.
+- `onRequestCreated` notifica a los conductores cercanos. Una reasignación vuelve a emitir la oferta.
 - `onRideStatusUpdated`: notifica al pasajero cuando se asigna el conductor o cambia el estado del viaje.
 - `onRatingCreated`: recalcula promedio y cantidad de calificaciones del conductor dentro de una transacción.
+- `onDriverLocationUpdated` copia la nueva posición GPS del conductor a sus viajes activos para actualizar el mapa del pasajero.
 - `getGeminiRideAdvice`: callable que genera una sugerencia textual con Vertex AI. Es una sugerencia, no una ruta GPS ni información de tráfico en tiempo real.
 
-La app calcula la ruta para mostrarla antes de confirmar el viaje. La Cloud Function vuelve a calcularla para guardar los valores finales del servidor.
+La app confirma la ruta y el importe antes de crear la solicitud. El precio queda fijo en COP durante todo el viaje.
 
 ## 2. Firestore: colecciones y documentos
 
@@ -25,6 +26,9 @@ Firestore es NoSQL: los documentos viven dentro de colecciones y no requieren un
 | `drivers/{uid}` | `uid`, datos personales y del vehículo, `isOnline`, `isApproved`, `isSuspended`, `ratingAverage`, `ratingCount`, `location` (latitud, longitud, dirección, geohash). Disponibilidad, ubicación y perfil del conductor. |
 | `rides/{rideId}` | IDs y datos del pasajero/conductor, `pickupLocation`, `destinationLocation`, `driverLocation`, `category`, `status`, tarifa, distancia, ETA, fechas, cancelación y `isRated`. Solicitud, seguimiento e historial del viaje. |
 | `ratings/{ratingId}` | `rideId`, `passengerId`, `driverId`, `score`, `comment`, `createdAtMillis`. Opinión del pasajero; una función agrega el promedio al perfil del conductor. |
+| `deviceTokens/{uid}` | Guarda el token FCM más reciente de la cuenta y la fecha de actualización. Solo la cuenta puede escribirlo y el backend lo lee para enviar avisos. |
+
+En las nuevas calificaciones, el identificador del documento coincide con el del viaje. Las reglas admiten una puntuación de 1 a 5 del pasajero que completó ese viaje.
 
 Estados de viaje: `SEARCHING` → `DRIVER_ASSIGNED` → `DRIVER_EN_ROUTE` → `ARRIVED` → `IN_PROGRESS` → `COMPLETED`; también puede terminar en `CANCELLED`.
 
@@ -32,7 +36,7 @@ Las reglas e índices se mantienen en `firestore.rules` y `firestore.indexes.jso
 
 ## 3. Requisitos previos
 
-- Android Studio compatible con Android Gradle Plugin 8.13 y JDK 17 configurado para Gradle (el bytecode de la app se compila para Java 11).
+- Android Studio, SDK Android 35 y JDK 21 para el daemon de Gradle. La app genera bytecode para Java 11.
 - Un proyecto Firebase con Authentication (correo/contraseña), Cloud Firestore y Cloud Messaging habilitados.
 - Node.js 22 y Firebase CLI para compilar/desplegar Functions. Firebase mantiene Node 18 como runtime obsoleto; usa un runtime soportado vigente. ([Guía oficial de runtimes Firebase](https://firebase.google.com/docs/functions/manage-functions))
 - Vertex AI habilitado y permisos IAM adecuados si se va a desplegar `getGeminiRideAdvice`.
@@ -57,7 +61,7 @@ Desde la raíz del repositorio:
 
 ```bash
 cd functions
-npm install
+npm ci
 npm run build
 cd ..
 firebase deploy --only functions
@@ -98,7 +102,6 @@ Para emuladores locales, instala dependencias primero y usa `firebase emulators:
 | `@google-cloud/vertexai` | Llamadas a Gemini/Vertex AI desde la función callable. |
 | `typescript` | Compila TypeScript a `functions/lib`. |
 | `firebase-functions-test` | Herramientas para pruebas de Functions. |
-| `tslint` en el script lint | El script está declarado, pero la dependencia/configuración no aparece completa; instalar/configurar o retirar ese script. |
 
 ## 7. Mapas y límites del servicio de rutas
 
@@ -108,14 +111,16 @@ La búsqueda de direcciones usa Android `Geocoder`, cuya cobertura depende del d
 
 ## 8. Revisión pendiente antes de producción
 
-- Endurecer reglas de Firestore: limitar transiciones de estado, aceptación concurrente de viajes, puntuación válida y relación entre viaje/calificación.
+- Verificar en un entorno de integración las transiciones y la aceptación simultánea de una misma solicitud por dos conductores.
 - No permitir que la app cliente decida campos de negocio sensibles sin validación del backend.
-- Guardar y actualizar el token FCM por dispositivo; el trigger presupone `fcmToken` en los documentos.
+- Ampliar el registro de tokens si se requiere recibir avisos en varios dispositivos de una misma cuenta.
 - Añadir límites y mensajes de error a llamadas externas; sustituir el endpoint público OSRM.
 - Revisar permisos y políticas de ubicación en segundo plano, privacidad y retención de datos.
 - Configurar pruebas y CI; las dependencias están declaradas, pero la guía no afirma que los flujos estén verificados automáticamente.
 
 ## 9. Prueba manual del flujo principal
+
+Para preparar el administrador de la demostración, registra una cuenta independiente y cambia su campo `role` a `ADMIN` desde la consola de Firestore en `users/{uid}`. Abre esa cuenta para aprobar al conductor. Usa dos dispositivos o emuladores para el pasajero y el conductor.
 
 1. Registra un pasajero e inicia sesión.
 2. Permite ubicación y notificaciones o selecciona el origen; busca un destino o tócalo en el mapa.

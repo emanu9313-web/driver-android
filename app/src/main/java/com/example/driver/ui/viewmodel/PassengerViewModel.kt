@@ -1,9 +1,10 @@
 package com.example.driver.ui.viewmodel
 
+import kotlinx.coroutines.flow.map
+import com.example.driver.domain.repository.RideReadStatus
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import com.example.driver.domain.model.DriverProfile
 import com.example.driver.domain.model.GeoLocation
 import com.example.driver.domain.model.Rating
 import com.example.driver.domain.model.Ride
@@ -12,7 +13,6 @@ import com.example.driver.domain.model.RidePricing
 import com.example.driver.domain.model.ServiceCategory
 import com.example.driver.domain.model.User
 import com.example.driver.domain.repository.AuthRepository
-import com.example.driver.domain.repository.DriverRepository
 import com.example.driver.domain.repository.RideRepository
 import com.example.driver.location.LocationService
 import com.example.driver.location.DrivingRoute
@@ -23,9 +23,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.flatMapLatest
-import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Job
@@ -37,8 +34,7 @@ import javax.inject.Inject
 class PassengerViewModel @Inject constructor(
     application: Application,
     private val authRepository: AuthRepository,
-    private val rideRepository: RideRepository,
-    private val driverRepository: DriverRepository
+    private val rideRepository: RideRepository
 ) : AndroidViewModel(application) {
 
     data class RideRequestState(
@@ -67,6 +63,9 @@ class PassengerViewModel @Inject constructor(
     private val _pickupLocation = MutableStateFlow(
         GeoLocation(4.6097, -74.0817, "Plaza Central - Centro")
     )
+    private val _pickupConfirmed = MutableStateFlow(false)
+    val pickupConfirmed = _pickupConfirmed.asStateFlow()
+    private var gpsJob: Job? = null
     val pickupLocation: StateFlow<GeoLocation> = _pickupLocation.asStateFlow()
 
     private val _destinationLocation = MutableStateFlow(
@@ -81,44 +80,28 @@ class PassengerViewModel @Inject constructor(
     val searchResults: StateFlow<List<GeoLocation>> = _searchResults.asStateFlow()
 
     val currentUser: StateFlow<User?> = authRepository.observeAuthState()
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
-    val activeRide: StateFlow<Ride?> = authRepository.observeAuthState()
-        .flatMapLatest { user ->
-            if (user != null) {
-                rideRepository.observeActiveRideForPassenger(user.uid)
-            } else {
-                flowOf(null)
-            }
-        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+    private val subscriptions = RideSubscriptions(viewModelScope)
+    private val owner = authRepository.observeAuthState().map { it?.uid }
+    fun retryRideReads() = subscriptions.retry()
+    val activeRide = subscriptions.observe(owner, rideRepository::observeActiveRideForPassenger)
 
-    val nearbyDrivers: StateFlow<List<DriverProfile>> = combine(
-        driverRepository.observeNearbyOnlineDrivers(), pickupLocation
-    ) { drivers, pickup ->
-        drivers.filter { RidePricing.calculateDistanceKm(pickup, it.location) <= 15.0 }
-    }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
-
-    val passengerHistory: StateFlow<List<Ride>> = authRepository.observeAuthState()
-        .flatMapLatest { user ->
-            if (user != null) {
-                rideRepository.observePassengerHistory(user.uid)
-            } else {
-                flowOf(emptyList())
-            }
-        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val passengerHistory = subscriptions.observe(owner, rideRepository::observePassengerHistory)
 
     init {
         refreshRoute()
     }
 
     fun fetchCurrentGpsLocation() {
-        viewModelScope.launch {
+        gpsJob?.cancel()
+        gpsJob = viewModelScope.launch {
             val gps = locationService.getCurrentGpsLocation()
             if (gps != null) {
+                _pickupConfirmed.value = true
                 _pickupLocation.value = gps
                 refreshRoute()
-            }
+            } else _rideRequestState.value = RideRequestState(error = "No se pudo obtener tu ubicación. Revisa el permiso y activa el GPS.")
         }
     }
 
@@ -134,7 +117,12 @@ class PassengerViewModel @Inject constructor(
         }
     }
 
-    fun setPickup(loc: GeoLocation) { _pickupLocation.value = loc; refreshRoute() }
+    fun setPickup(loc: GeoLocation) {
+        gpsJob?.cancel()
+        _pickupLocation.value = loc
+        _pickupConfirmed.value = true
+        refreshRoute()
+    }
     fun setDestination(loc: GeoLocation) { _destinationLocation.value = loc; refreshRoute() }
     fun setCategory(category: ServiceCategory) { _selectedCategory.value = category }
 
@@ -168,7 +156,7 @@ class PassengerViewModel @Inject constructor(
     }
 
     fun requestRide() {
-        if (_rideRequestState.value.isSubmitting || activeRide.value != null) return
+        if (!_pickupConfirmed.value || _rideRequestState.value.isSubmitting || activeRide.value.status != RideReadStatus.SERVER || activeRide.value.data != null) return
         val user = currentUser.value
         if (user == null) {
             _rideRequestState.value = RideRequestState(error = "Inicia sesión para solicitar un viaje.")
@@ -207,19 +195,18 @@ class PassengerViewModel @Inject constructor(
     }
 
     fun cancelActiveRide(reason: String = "Cancelado por el usuario") {
-        val currentRide = activeRide.value ?: return
+        val currentRide = activeRide.value.data ?: return
         viewModelScope.launch {
-            rideRepository.cancelRide(currentRide.id, reason)
+            rideRepository.cancelRide(currentRide.id, reason).onFailure { _rideRequestState.value = RideRequestState(error = it.localizedMessage ?: "No se pudo cancelar el viaje.") }
         }
     }
 
-    fun submitRating(score: Int, comment: String) {
-        val currentRide = activeRide.value ?: return
-        val driverId = currentRide.driverId ?: return
+    fun submitRating(ride: Ride, score: Int, comment: String) {
+        val driverId = ride.driverId ?: return
         val userId = authRepository.currentUserId ?: return
         viewModelScope.launch {
             val rating = Rating(
-                rideId = currentRide.id,
+                rideId = ride.id,
                 passengerId = userId,
                 driverId = driverId,
                 score = score,

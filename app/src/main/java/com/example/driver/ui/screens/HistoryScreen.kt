@@ -1,5 +1,6 @@
 package com.example.driver.ui.screens
 
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -17,6 +18,15 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.FilterChip
+import androidx.compose.runtime.*
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.runtime.saveable.rememberSaveable
+import com.example.driver.domain.model.RideStatus
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.History
+import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -37,15 +47,21 @@ import java.util.Locale
 
 @Composable
 fun HistoryScreen(
-    viewModel: PassengerViewModel,
+    history: List<Ride>,
     modifier: Modifier = Modifier
 ) {
-    val history by viewModel.passengerHistory.collectAsState()
 
+    var filter by rememberSaveable { mutableStateOf("Todos") }
+    var reference by rememberSaveable { mutableStateOf("") }
+    val visible = when (filter) {
+        "Completados" -> history.filter { it.status == RideStatus.COMPLETED }
+        "Cancelados" -> history.filter { it.status == RideStatus.CANCELLED }
+        else -> history
+    }.filter { it.id.contains(reference.trim(), ignoreCase = true) }
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(Color(0xFFF8FAFC))
+            .background(MaterialTheme.colorScheme.background)
             .padding(16.dp)
     ) {
         Row(
@@ -54,31 +70,44 @@ fun HistoryScreen(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = "Historial de Servicios",
+                text = "Historial de viajes",
                 fontWeight = FontWeight.Bold,
                 fontSize = 20.sp,
-                color = Color(0xFF0F172A)
+                color = MaterialTheme.colorScheme.onSurface
             )
             Surface(
                 shape = RoundedCornerShape(12.dp),
-                color = Color(0xFFFEF3C7)
+                color = MaterialTheme.colorScheme.secondaryContainer
             ) {
                 Text(
-                    text = "${history.size} registros",
+                    text = if (history.size == 1) "1 viaje" else "${history.size} viajes",
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                     fontWeight = FontWeight.Bold,
                     fontSize = 12.sp,
-                    color = Color(0xFFD97706)
+                    color = MaterialTheme.colorScheme.primary
                 )
             }
         }
 
         Spacer(modifier = Modifier.height(16.dp))
 
-        if (history.isEmpty()) {
+        if (history.isNotEmpty()) {
+            androidx.compose.material3.OutlinedTextField(
+                value = reference, onValueChange = { reference = it },
+                label = { Text("Buscar por referencia de viaje") }, singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf("Todos", "Completados", "Cancelados").forEach { tab ->
+                    FilterChip(selected = filter == tab, onClick = { filter = tab }, label = { Text(tab) })
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+        }
+        if (visible.isEmpty()) {
             Surface(
                 shape = RoundedCornerShape(16.dp),
-                color = Color.White,
+                color = MaterialTheme.colorScheme.surface,
                 shadowElevation = 2.dp,
                 modifier = Modifier.fillMaxWidth()
             ) {
@@ -87,13 +116,13 @@ fun HistoryScreen(
                     contentAlignment = Alignment.Center
                 ) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(text = "📜", fontSize = 44.sp)
+                        Icon(Icons.Outlined.History, null, tint = MaterialTheme.colorScheme.primary)
                         Spacer(modifier = Modifier.height(12.dp))
                         Text(
-                            text = "Aún no tienes servicios registrados",
+                            text = if (history.isEmpty()) "Tus viajes aparecerán aquí." else "No hay viajes en esta categoría.",
                             fontWeight = FontWeight.SemiBold,
                             fontSize = 14.sp,
-                            color = Color.Gray
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }
@@ -102,7 +131,7 @@ fun HistoryScreen(
             LazyColumn(
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                items(items = history, key = { ride -> ride.id }) { ride ->
+                items(items = visible, key = { ride -> ride.id }) { ride ->
                     HistoryItemCard(ride = ride)
                 }
             }
@@ -116,7 +145,7 @@ private fun HistoryItemCard(ride: Ride) {
 
     Card(
         shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = Color.White),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
         modifier = Modifier.fillMaxWidth()
     ) {
@@ -131,41 +160,40 @@ private fun HistoryItemCard(ride: Ride) {
                         text = ride.category.displayName,
                         fontWeight = FontWeight.Bold,
                         fontSize = 15.sp,
-                        color = Color(0xFF0F172A),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
                         text = dateFormat,
                         fontSize = 11.sp,
-                        color = Color.Gray
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
                 Text(
                     text = "$${RidePricing.formatCop(ride.estimatedFare)} COP",
                     fontWeight = FontWeight.ExtraBold,
                     fontSize = 15.sp,
-                    color = Color(0xFF0F172A),
+                    color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 1
                 )
             }
 
             Spacer(modifier = Modifier.height(10.dp))
             TripStatusBadge(status = ride.status)
+            Text("Referencia: " + ride.id, fontSize = 12.sp)
+            Text(if (ride.fixedFare) "Tarifa confirmada" else "Tarifa estimada", fontSize = 12.sp)
+            ride.completedAtMillis?.let { Text("Finalizado: " + rememberDateFormat(it), fontSize = 12.sp) }
 
             Spacer(modifier = Modifier.height(10.dp))
-            Text(text = "🟢 ${ride.pickupLocation.addressName}", fontSize = 13.sp, color = Color.DarkGray, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(text = "🔴 ${ride.destinationLocation.addressName}", fontSize = 13.sp, color = Color.DarkGray, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(text = "Origen: ${ride.pickupLocation.addressName}", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(text = "Destino: ${ride.destinationLocation.addressName}", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
 
             ride.driverName?.let { name ->
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(
                     text = "Conductor: $name • ${ride.vehicleModel ?: ""} (${ride.vehiclePlate ?: ""})",
                     fontSize = 11.sp,
-                    color = Color.Gray,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontWeight = FontWeight.Medium
                 )
             }
         }

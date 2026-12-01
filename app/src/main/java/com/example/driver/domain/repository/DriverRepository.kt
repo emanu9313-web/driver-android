@@ -5,7 +5,6 @@ import com.example.driver.domain.model.GeoLocation
 import kotlinx.coroutines.flow.Flow
 
 interface DriverRepository {
-    fun observeNearbyOnlineDrivers(): Flow<List<DriverProfile>>
     fun observeDriverProfile(driverId: String): Flow<DriverProfile?>
     fun observeAllDriversAdmin(): Flow<List<DriverProfile>>
 

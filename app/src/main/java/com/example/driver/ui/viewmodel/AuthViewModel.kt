@@ -17,6 +17,7 @@ import javax.inject.Inject
 data class AuthUiState(
     val isLoading: Boolean = false,
     val error: String? = null,
+    val notice: String? = null,
     val isSuccess: Boolean = false
 )
 
@@ -48,6 +49,20 @@ class AuthViewModel @Inject constructor(
             }.onFailure { err ->
                 _uiState.value = AuthUiState(error = err.localizedMessage ?: "Error al iniciar sesión")
             }
+        }
+    }
+
+    fun resetPassword(email: String) {
+        if (!android.util.Patterns.EMAIL_ADDRESS.matcher(email.trim()).matches()) {
+            _uiState.value = AuthUiState(error = "Ingresa tu correo para recuperar la contraseña.")
+            return
+        }
+        viewModelScope.launch {
+            _uiState.value = AuthUiState(isLoading = true)
+            _uiState.value = authRepository.resetPassword(email.trim()).fold(
+                onSuccess = { AuthUiState(notice = "Revisa tu correo para restablecer la contraseña.") },
+                onFailure = { AuthUiState(error = it.localizedMessage) }
+            )
         }
     }
 
