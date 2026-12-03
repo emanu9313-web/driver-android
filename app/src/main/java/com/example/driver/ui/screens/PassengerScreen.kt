@@ -24,6 +24,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import com.example.driver.ui.components.CancelRideAction
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -77,6 +79,9 @@ fun PassengerScreen(
     val passengerHistory = historyRead.data.orEmpty()
     val searchResults by viewModel.searchResults.collectAsState()
     val rideRequestState by viewModel.rideRequestState.collectAsState()
+    val cancellation by viewModel.cancellation.collectAsState()
+    val panelScroll = rememberScrollState()
+    LaunchedEffect(activeRide?.id) { panelScroll.scrollTo(0) }
     val routeState by viewModel.routeState.collectAsState()
     val routeMatchesSelection = routeState.origin == pickup && routeState.destination == destination
     val selectedRoute = routeState.route.takeIf { routeMatchesSelection }
@@ -92,7 +97,7 @@ fun PassengerScreen(
 
     LaunchedEffect(activeRide?.id, activeRide?.pickupLocation, activeRide?.destinationLocation) {
         if (activeRide != null) {
-            viewModel.loadRouteFor(activeRide!!.pickupLocation, activeRide!!.destinationLocation)
+            viewModel.loadRouteFor(activeRide.pickupLocation, activeRide.destinationLocation)
         } else {
             viewModel.loadRouteFor(pickup, destination)
         }
@@ -102,10 +107,10 @@ fun PassengerScreen(
     var showDestDropdown by remember { mutableStateOf(false) }
     var searchQuery by rememberSaveable(destination) { mutableStateOf(destination.addressName) }
     val focus = LocalFocusManager.current
+    var destinationReference by rememberSaveable(destination) { mutableStateOf("") }
     val destinationConfirmed = searchQuery == destination.addressName
 
-    var demoStep by rememberSaveable { mutableIntStateOf(-1) }
-    var demoFare by rememberSaveable { mutableStateOf("") }
+    val resolvingDestination by viewModel.resolvingDestination.collectAsState()
     var showRatingDialog by remember { mutableStateOf(false) }
     var ratingScore by remember { mutableIntStateOf(5) }
     var ratingComment by remember { mutableStateOf("") }
@@ -132,11 +137,10 @@ fun PassengerScreen(
                 onMapClick = { newPoint ->
                     if (activeRide == null) {
                         if (selectingPickup) {
-                            viewModel.setPickup(newPoint)
+                            viewModel.selectMapPoint(newPoint, pickup = true)
                             selectingPickup = false
                         } else {
-                            viewModel.setDestination(newPoint)
-                            searchQuery = newPoint.addressName
+                            viewModel.selectMapPoint(newPoint, pickup = false)
                         }
                         showDestDropdown = false
                         focus.clearFocus()
@@ -159,7 +163,7 @@ fun PassengerScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(20.dp)
-                    .verticalScroll(rememberScrollState())
+                    .verticalScroll(panelScroll)
             ) {
                 RideReadNotice("viaje", rideRead, viewModel::retryRideReads)
                 if (activeRide == null && selectingPickup) {
@@ -168,7 +172,8 @@ fun PassengerScreen(
                 val currentRide = activeRide
 
                 if (currentRide != null && currentRide.status != RideStatus.CANCELLED) {
-                    rideRequestState.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                    val cancel = cancellation?.takeIf { it.rideId == currentRide.id }
+                    val cancelling = cancel != null && cancel.error == null
                     // Seguimiento del servicio activo
                     Text(
                         text = if (currentRide.driverId == null) "Solicitud de viaje registrada" else "Tu viaje en curso",
@@ -209,13 +214,6 @@ fun PassengerScreen(
                                 Text("Tarifa del viaje: $${RidePricing.formatCop(currentRide.estimatedFare)} COP")
                                 Text("Categoría: ${currentRide.category.displayName}")
                                 Spacer(modifier = Modifier.height(10.dp))
-                                Button(
-                                    onClick = { viewModel.cancelActiveRide() },
-                                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Text("Cancelar solicitud")
-                                }
                             }
                         }
                     } else {
@@ -228,11 +226,20 @@ fun PassengerScreen(
                                 vehiclePlate = currentRide.vehiclePlate ?: "...",
                                 location = currentRide.driverLocation ?: currentRide.pickupLocation
                             ),
-                            rideStatus = currentRide.status,
-                            onCancelTrip = { viewModel.cancelActiveRide() }
+                            rideStatus = currentRide.status
                         )
                     }
+                    cancel?.error?.let { Text(it) }
+                    if (currentRide.status.passengerCanCancel) {
+                        CancelRideAction(currentRide.id, cancelling, rideRead.status == RideReadStatus.SERVER) {
+                            viewModel.cancelActiveRide(currentRide.id)
+                        }
+                    }
                 } else if (rideRead.status == RideReadStatus.SERVER) {
+                    if (cancellation?.confirmed == true) {
+                        Text("Tu viaje se canceló.", style = MaterialTheme.typography.titleMedium)
+                        TextButton(onClick = viewModel::dismissCancellation) { Text("Entendido") }
+                    }
                     // Formulario de Solicitud de Taxi
                     Text(
                         text = "¿A dónde vamos hoy?",
@@ -321,6 +328,13 @@ fun PassengerScreen(
                     }
 
                     if (destinationConfirmed) {
+                        OutlinedTextField(
+                            value = destinationReference,
+                            onValueChange = { destinationReference = it.take(160) },
+                            label = { Text("Barrio o referencia del destino (opcional)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
                         Spacer(modifier = Modifier.height(16.dp))
                         Text(
                             text = "Elige tu taxi",
@@ -363,7 +377,7 @@ fun PassengerScreen(
                         Spacer(modifier = Modifier.height(14.dp))
 
                         Text(
-                            text = "Al confirmar, el precio queda fijo aunque cambie el conductor. La duración puede variar por tráfico.",
+                            text = "Al solicitar, los conductores disponibles podrán ver la recogida y el destino. El precio queda fijo aunque cambie el conductor.",
                             fontSize = 12.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -374,15 +388,9 @@ fun PassengerScreen(
                     }
                     Spacer(modifier = Modifier.height(8.dp))
 
-                    if (destinationConfirmed && routeEstimate != null) {
-                        androidx.compose.material3.TextButton(onClick = {
-                            demoFare = RidePricing.formatCop(routeEstimate.fareCop)
-                            demoStep = 0
-                        }) { Text("Simular este viaje sin solicitar taxi") }
-                    }
                     Button(
-                        onClick = { viewModel.requestRide() },
-                        enabled = pickupConfirmed && !selectingPickup && !rideRequestState.isSubmitting && selectedRoute != null && destinationConfirmed,
+                        onClick = { viewModel.requestRide(destinationReference) },
+                        enabled = !resolvingDestination && pickupConfirmed && !selectingPickup && !rideRequestState.isSubmitting && selectedRoute != null && destinationConfirmed,
                         shape = RoundedCornerShape(14.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary, contentColor = MaterialTheme.colorScheme.onPrimary),
                         modifier = Modifier
@@ -390,33 +398,19 @@ fun PassengerScreen(
                             .height(54.dp)
                     ) {
                         Text(
-                            text = if (rideRequestState.isSubmitting) "Solicitando taxi…" else routeEstimate?.let { "Confirmar por $${RidePricing.formatCop(it.fareCop)} COP" } ?: "Selecciona una ruta",
+                            text = if (resolvingDestination) "Buscando la dirección…" else if (rideRequestState.isSubmitting) "Solicitando taxi…" else routeEstimate?.let { "Solicitar taxi por $${RidePricing.formatCop(it.fareCop)} COP" } ?: "Selecciona una ruta",
                             fontWeight = FontWeight.ExtraBold,
                             fontSize = 16.sp
                         )
                     }
+
                 }
             }
         }
     }
 
-    if (demoStep >= 0) {
-        val stages = listOf("Solicitud recibida", "Conductor de prueba asignado", "Llegó al punto de recogida", "Viaje en curso", "Viaje finalizado")
-        AlertDialog(
-            onDismissRequest = { demoStep = -1 },
-            title = { Text("Demostración · " + stages[demoStep]) },
-            text = { Text("Tarifa fija: " + demoFare + " COP") },
-            confirmButton = {
-                Button(onClick = { demoStep = if (demoStep == stages.lastIndex) -1 else demoStep + 1 }) {
-                    Text(listOf("Simular aceptación", "Simular llegada", "Iniciar viaje", "Finalizar viaje", "Cerrar")[demoStep])
-                }
-            },
-            dismissButton = { androidx.compose.material3.TextButton(onClick = { demoStep = -1 }) { Text("Salir") } }
-        )
-    }
-
     // Diálogo de Calificación al completar viaje
-    if (showRatingDialog && completedUnratedRide != null) {
+    if (showRatingDialog && completedUnratedRide != null && activeRide == null && cancellation?.confirmed != true) {
         AlertDialog(
             onDismissRequest = { showRatingDialog = false },
             title = { Text("¿Cómo estuvo tu viaje?", fontWeight = FontWeight.Bold) },

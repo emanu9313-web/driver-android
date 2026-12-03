@@ -1,6 +1,8 @@
 package com.example.driver.ui.components
 
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.ui.draw.clipToBounds
+import androidx.core.view.doOnLayout
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -9,8 +11,6 @@ import android.graphics.ColorMatrixColorFilter
 import android.graphics.Typeface
 import android.graphics.Paint
 import android.graphics.drawable.BitmapDrawable
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -32,7 +32,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -83,7 +82,8 @@ fun RealOsmMapView(
     destinationLocation: GeoLocation,
     taxiLocation: GeoLocation?,
     routePoints: List<GeoLocation> = emptyList(),
-    tripProgressRatio: Float = 0f,
+    frameEndpoints: Boolean = false,
+    approachPoints: List<GeoLocation> = emptyList(),
     etaMinutes: Int? = null,
     distanceKm: Double? = null,
     onMapClick: ((GeoLocation) -> Unit)? = null,
@@ -92,18 +92,13 @@ fun RealOsmMapView(
 ) {
     val context = LocalContext.current
 
-    val animatedProgress by animateFloatAsState(
-        targetValue = tripProgressRatio.coerceIn(0f, 1f),
-        animationSpec = tween(500),
-        label = "progress"
-    )
-
     val currentMapClick by androidx.compose.runtime.rememberUpdatedState(onMapClick)
     val mapView = remember {
         val prefs = context.getSharedPreferences("osmdroid_map_prefs", Context.MODE_PRIVATE)
         Configuration.getInstance().load(context, prefs)
         Configuration.getInstance().userAgentValue = "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Mobile Safari/537.36"
         MapView(context).apply {
+            setDestroyMode(false)
             setTileSource(ESRI_WORLD_STREET_TILE_SOURCE)
             overlayManager.tilesOverlay.setColorFilter(ColorMatrixColorFilter(ColorMatrix().apply { setSaturation(0f) }))
             setMultiTouchControls(true)
@@ -112,92 +107,70 @@ fun RealOsmMapView(
         }
     }
 
-    DisposableEffect(Unit) {
-        onDispose {
-            mapView.onDetach()
+    val tripLine = remember(mapView) { routeLine(mapView, Charcoal) }
+    val approachLine = remember(mapView) { routeLine(mapView, ApproachColor) }
+    val pickup = remember(mapView) { pointMarker(mapView, "O", Ivory, Charcoal) }
+    val destination = remember(mapView) { pointMarker(mapView, "D", Charcoal, MarbleWhite) }
+    val taxi = remember(mapView) {
+        pointMarker(mapView, "T", ApproachColor, Color.White).apply {
+            title = "Conductor"
+            setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_CENTER)
+            isEnabled = false
         }
     }
-
-    LaunchedEffect(pickupLocation, destinationLocation, taxiLocation, routePoints, animatedProgress) {
-        mapView.overlays.clear()
-
-        val pickupOsm = OsmGeoPoint(pickupLocation.latitude, pickupLocation.longitude)
-        val destOsm = OsmGeoPoint(destinationLocation.latitude, destinationLocation.longitude)
-
-        // Punto de recogida
-        val pickupMarker = Marker(mapView).apply {
-            position = pickupOsm
-            title = "Origen: ${pickupLocation.addressName}"
-            setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_BOTTOM)
-            icon = mapMarker(context, "O", Ivory, Charcoal)
-        }
-        mapView.overlays.add(pickupMarker)
-
-        // Destino
-        val destMarker = Marker(mapView).apply {
-            position = destOsm
-            title = "Destino: ${destinationLocation.addressName}"
-            setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_BOTTOM)
-            icon = mapMarker(context, "D", Charcoal, MarbleWhite)
-        }
-        mapView.overlays.add(destMarker)
-
-        // 4. Dibujar la geometría vial devuelta por OSRM.
-        if (routePoints.size >= 2) {
-            val polyline = Polyline(mapView).apply {
-                routePoints.forEach { addPoint(OsmGeoPoint(it.latitude, it.longitude)) }
-                outlinePaint.color = Charcoal.toArgb()
-                outlinePaint.strokeWidth = 14f
-                outlinePaint.strokeCap = Paint.Cap.ROUND
+    LaunchedEffect(mapView) {
+        mapView.overlays.add(MapEventsOverlay(object : MapEventsReceiver {
+            override fun singleTapConfirmedHelper(p: OsmGeoPoint?): Boolean {
+                val click = currentMapClick ?: return false
+                if (p == null) return false
+                click(GeoLocation(p.latitude, p.longitude))
+                return true
             }
-            mapView.overlays.add(0, polyline)
-        }
-
-        // 5. Marcador del Taxi en Movimiento Asignado
-        if (taxiLocation != null) {
-            val taxiOsm = OsmGeoPoint(taxiLocation.latitude, taxiLocation.longitude)
-            val taxiMarker = Marker(mapView).apply {
-                position = taxiOsm
-                title = "Taxi Asignado"
-                setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_CENTER)
-                icon = mapMarker(context, "T", Charcoal, MarbleWhite)
-            }
-            mapView.overlays.add(taxiMarker)
-        }
-
-        // 6. Captura de toque en el mapa
-        if (onMapClick != null) {
-            val eventsOverlay = MapEventsOverlay(object : MapEventsReceiver {
-                override fun singleTapConfirmedHelper(p: OsmGeoPoint?): Boolean {
-                    if (p != null) {
-                        currentMapClick?.invoke(GeoLocation(p.latitude, p.longitude, "%.5f, %.5f".format(java.util.Locale.ROOT, p.latitude, p.longitude)))
-                    }
-                    return true
-                }
-                override fun longPressHelper(p: OsmGeoPoint?): Boolean = false
-            })
-            mapView.overlays.add(eventsOverlay)
-        }
-
+            override fun longPressHelper(p: OsmGeoPoint?): Boolean = false
+        }))
+        mapView.overlays.addAll(listOf(tripLine, approachLine, pickup, destination, taxi))
+    }
+    LaunchedEffect(routePoints) {
+        tripLine.setPoints(routePoints.map { OsmGeoPoint(it.latitude, it.longitude) })
+        mapView.invalidate()
+    }
+    LaunchedEffect(approachPoints) {
+        approachLine.setPoints(approachPoints.map { OsmGeoPoint(it.latitude, it.longitude) })
+        mapView.invalidate()
+    }
+    LaunchedEffect(pickupLocation, destinationLocation) {
+        pickup.position = OsmGeoPoint(pickupLocation.latitude, pickupLocation.longitude)
+        pickup.title = "Origen: ${pickupLocation.addressName}"
+        destination.position = OsmGeoPoint(destinationLocation.latitude, destinationLocation.longitude)
+        destination.title = "Destino: ${destinationLocation.addressName}"
+        mapView.invalidate()
+    }
+    LaunchedEffect(taxiLocation) {
+        taxi.isEnabled = taxiLocation != null
+        if (taxiLocation != null) taxi.position = OsmGeoPoint(taxiLocation.latitude, taxiLocation.longitude)
         mapView.invalidate()
     }
 
-    LaunchedEffect(pickupLocation, destinationLocation, routePoints) {
-        if (routePoints.size >= 2) {
-            val north = routePoints.maxOf { it.latitude }
-            val south = routePoints.minOf { it.latitude }
-            val east = routePoints.maxOf { it.longitude }
-            val west = routePoints.minOf { it.longitude }
-            mapView.zoomToBoundingBox(BoundingBox(north, east, south, west), true, 72)
+    // Encuadrar al recibir cada tramo por primera vez y respetar después el zoom del conductor.
+    LaunchedEffect(pickupLocation.latitude, pickupLocation.longitude, destinationLocation.latitude,
+        destinationLocation.longitude, routePoints.isNotEmpty(), approachPoints.isNotEmpty(), frameEndpoints) {
+        val points = if (frameEndpoints) {
+            routePoints + approachPoints + listOfNotNull(pickupLocation, destinationLocation, taxiLocation)
+        } else routePoints
+        if (points.size >= 2) {
+            val bounds = BoundingBox(points.maxOf { it.latitude }, points.maxOf { it.longitude },
+                points.minOf { it.latitude }, points.minOf { it.longitude })
+            mapView.doOnLayout { mapView.zoomToBoundingBox(bounds, false, 64, 18.0, null) }
         } else {
             mapView.controller.setCenter(OsmGeoPoint(pickupLocation.latitude, pickupLocation.longitude))
         }
     }
 
-    Box(modifier = modifier.fillMaxSize()) {
+    Box(modifier = modifier.fillMaxSize().clipToBounds()) {
         AndroidView(
             factory = { mapView },
-            modifier = Modifier.fillMaxSize()
+            modifier = Modifier.fillMaxSize(),
+            onRelease = { it.onDetach() }
         )
 
         Surface(
@@ -298,6 +271,19 @@ fun RealOsmMapView(
             }
         }
     }
+}
+
+internal val ApproachColor = Color(0xFF007FA3)
+
+private fun routeLine(map: MapView, color: Color) = Polyline(map).apply {
+    outlinePaint.color = color.toArgb()
+    outlinePaint.strokeWidth = 4f * map.resources.displayMetrics.density
+    outlinePaint.strokeCap = Paint.Cap.ROUND
+}
+
+private fun pointMarker(map: MapView, label: String, fill: Color, ink: Color) = Marker(map).apply {
+    setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_BOTTOM)
+    icon = mapMarker(map.context, label, fill, ink)
 }
 
 private fun mapMarker(context: Context, label: String, fill: Color, ink: Color): BitmapDrawable {

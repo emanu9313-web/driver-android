@@ -50,24 +50,24 @@ class LocationService(context: Context) {
         try {
             @Suppress("DEPRECATION")
             val addresses = geocoder.getFromLocation(lat, lng, 1)
-            if (!addresses.isNullOrEmpty()) {
-                val addr = addresses[0]
-                val featureName = addr.featureName ?: ""
-                val thoroughfare = addr.thoroughfare ?: addr.subLocality ?: ""
-                val locality = addr.locality ?: addr.adminArea ?: ""
-                if (thoroughfare.isNotEmpty()) {
-                    "$thoroughfare $featureName, $locality".trim()
-                } else if (addr.getAddressLine(0) != null) {
-                    addr.getAddressLine(0)
-                } else {
-                    "Ubicación (${String.format(Locale.US, "%.4f", lat)}, ${String.format(Locale.US, "%.4f", lng)})"
-                }
-            } else {
-                "Ubicación (${String.format(Locale.US, "%.4f", lat)}, ${String.format(Locale.US, "%.4f", lng)})"
-            }
-        } catch (e: Exception) {
-            "Ubicación GPS (${String.format(Locale.US, "%.4f", lat)}, ${String.format(Locale.US, "%.4f", lng)})"
+            addresses?.firstOrNull()?.let(::describeAddress) ?: "Punto marcado en el mapa"
+        } catch (e: java.io.IOException) {
+            "Punto marcado en el mapa"
+        } catch (e: IllegalArgumentException) {
+            "Punto marcado en el mapa"
         }
+    }
+
+    private fun describeAddress(address: android.location.Address): String {
+        val street = listOfNotNull(address.thoroughfare, address.subThoroughfare)
+            .filter(String::isNotBlank).joinToString(" ")
+        val place = address.featureName?.takeIf { name ->
+            name.any(Char::isLetter) && !street.contains(name, ignoreCase = true)
+        }
+        val line = street.ifBlank { address.getAddressLine(0).orEmpty() }
+        return listOfNotNull(place, line, address.subLocality, address.locality)
+            .filter(String::isNotBlank).distinctBy { it.lowercase(Locale.ROOT) }
+            .joinToString(", ").ifBlank { "Punto marcado en el mapa" }
     }
 
     suspend fun searchAddressByName(queryName: String): List<GeoLocation> = withContext(Dispatchers.IO) {
@@ -76,7 +76,7 @@ class LocationService(context: Context) {
             val results = geocoder.getFromLocationName(queryName, 5)
             if (!results.isNullOrEmpty()) {
                 results.map { addr ->
-                    val name = addr.getAddressLine(0) ?: "${addr.featureName ?: ""} ${addr.locality ?: ""}"
+                    val name = describeAddress(addr)
                     GeoLocation(addr.latitude, addr.longitude, name)
                 }
             } else {

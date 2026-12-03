@@ -147,7 +147,10 @@ fun TaxiNavGraph(
                 PassengerScreen(viewModel = passengerViewModel)
             }
 
-            composable(Screen.DriverHome.route) {
+            composable(Screen.DriverHome.route,
+                enterTransition = { androidx.compose.animation.EnterTransition.None },
+                exitTransition = { androidx.compose.animation.ExitTransition.None }
+            ) {
                 val driverViewModel: DriverViewModel = hiltViewModel()
                 DriverControlScreen(viewModel = driverViewModel)
             }

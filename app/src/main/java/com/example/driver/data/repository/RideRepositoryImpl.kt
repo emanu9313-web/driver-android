@@ -28,14 +28,14 @@ class RideRepositoryImpl @Inject constructor(
     private fun <T> observeRides(query: Query, select: (List<Ride>) -> T?): Flow<RideRead<T>> = callbackFlow {
         val registration = query.addSnapshotListener(MetadataChanges.INCLUDE) { snapshot, error ->
             if (error != null) {
-                trySend(RideRead(status = RideReadStatus.ERROR, message = error.localizedMessage))
+                trySend(RideRead(status = RideReadStatus.ERROR, message = error.rideMessage("Reintenta la consulta.")))
             } else if (snapshot != null) {
                 try {
                     val rides = snapshot.documents.mapNotNull { it.toObject(RideDto::class.java)?.toDomain() }
-                    val status = if (snapshot.metadata.isFromCache) RideReadStatus.CACHE else RideReadStatus.SERVER
+                    val status = if (snapshot.metadata.isFromCache || snapshot.metadata.hasPendingWrites()) RideReadStatus.CACHE else RideReadStatus.SERVER
                     trySend(RideRead(select(rides), status))
                 } catch (failure: RuntimeException) {
-                    trySend(RideRead(status = RideReadStatus.ERROR, message = failure.localizedMessage))
+                    trySend(RideRead(status = RideReadStatus.ERROR, message = "Hay datos del viaje que no se pudieron leer."))
                 }
             }
         }
@@ -81,13 +81,8 @@ class RideRepositoryImpl @Inject constructor(
     }
 
     private fun offer(ride: Ride): Map<String, Any> {
-        fun area(point: GeoLocation): GeoLocationDto {
-            val lat = kotlin.math.round(point.latitude * 100) / 100
-            val lon = kotlin.math.round(point.longitude * 100) / 100
-            return GeoLocationDto(lat, lon, "Zona aproximada ($lat, $lon)")
-        }
         return mapOf("id" to ride.id, "passengerId" to ride.passengerId,
-            "pickupLocation" to area(ride.pickupLocation), "destinationLocation" to area(ride.destinationLocation),
+            "pickupLocation" to GeoLocationDto.fromDomain(ride.pickupLocation), "destinationLocation" to GeoLocationDto.fromDomain(ride.destinationLocation),
             "category" to ride.category.name, "estimatedFare" to ride.estimatedFare,
             "estimatedDistanceKm" to ride.estimatedDistanceKm, "estimatedEtaSeconds" to ride.estimatedEtaSeconds)
     }
@@ -182,6 +177,13 @@ class RideRepositoryImpl @Inject constructor(
         val ref = firestore.collection("rides").document(rideId)
         firestore.runTransaction { tx ->
             val previous = tx.get(ref)
+            val current = previous.getString("status")
+            if (status == RideStatus.CANCELLED) {
+                if (current == RideStatus.CANCELLED.name) return@runTransaction
+                check(RideStatus.entries.any { it.name == current && it.passengerCanCancel }) {
+                    "Este viaje ya no admite cancelación."
+                }
+            }
             val driverId = previous.getString("driverId")
             val assignmentId = previous.getString("assignmentId")
             val changes = mutableMapOf<String, Any?>("status" to status.name, "updatedAtMillis" to System.currentTimeMillis())

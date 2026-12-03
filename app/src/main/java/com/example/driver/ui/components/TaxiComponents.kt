@@ -36,9 +36,8 @@ fun ServiceTypeCard(category: ServiceCategory, estimatedFare: Double, etaMinutes
 
 @Composable
 fun DriverDetailsCard(driver: DriverProfile, rideStatus: RideStatus,
-                      onCancelTrip: (() -> Unit)? = null, modifier: Modifier = Modifier) {
+                      modifier: Modifier = Modifier) {
     val colors = MaterialTheme.colorScheme
-    var confirm by remember { mutableStateOf(false) }
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         if (rideStatus != RideStatus.SEARCHING) {
             TripStatusBadge(rideStatus)
@@ -46,14 +45,24 @@ fun DriverDetailsCard(driver: DriverProfile, rideStatus: RideStatus,
             Text("${driver.vehicleModel} · Placa ${driver.vehiclePlate}")
             Text("Teléfono: ${driver.phone}", color = colors.onSurfaceVariant)
         }
-        if (onCancelTrip != null && rideStatus in listOf(RideStatus.SEARCHING, RideStatus.DRIVER_ASSIGNED, RideStatus.DRIVER_EN_ROUTE, RideStatus.ARRIVED)) {
-            OutlinedButton(onClick = { confirm = true }) { Text("Cancelar viaje", color = colors.error) }
-        }
     }
-    if (confirm) AlertDialog(onDismissRequest = { confirm = false },
-        title = { Text("¿Cancelar este viaje?") }, text = { Text("Puedes solicitar otro taxi cuando lo necesites.") },
-        confirmButton = { TextButton(onClick = { confirm = false; onCancelTrip?.invoke() }) { Text("Cancelar viaje", color = colors.error) } },
-        dismissButton = { TextButton(onClick = { confirm = false }) { Text("Mantener viaje") } })
+}
+
+@Composable
+internal fun CancelRideAction(rideId: String, cancelling: Boolean, connected: Boolean, onConfirm: () -> Unit) {
+    var dialog by androidx.compose.runtime.saveable.rememberSaveable(rideId) { mutableStateOf(false) }
+    val enabled = !cancelling && connected
+    OutlinedButton(onClick = { dialog = true }, enabled = enabled, modifier = Modifier.fillMaxWidth()) {
+        Text(if (cancelling) "Cancelando viaje…" else "Cancelar viaje")
+    }
+    if (dialog) AlertDialog(onDismissRequest = { dialog = false },
+        title = { Text("¿Cancelar este viaje?") },
+        text = { Text("Se cerrará tu solicitud y podrás pedir otro taxi.") },
+        confirmButton = { TextButton(enabled = enabled, onClick = {
+            dialog = false
+            onConfirm()
+        }) { Text("Sí, cancelar") } },
+        dismissButton = { TextButton(onClick = { dialog = false }) { Text("Mantener viaje") } })
 }
 
 @Composable

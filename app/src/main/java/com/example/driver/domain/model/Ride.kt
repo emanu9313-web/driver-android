@@ -7,7 +7,13 @@ enum class RideStatus(val label: String) {
     ARRIVED("El conductor ha llegado al origen"),
     IN_PROGRESS("Viaje en curso"),
     COMPLETED("Viaje completado"),
-    CANCELLED("Servicio cancelado")
+    CANCELLED("Servicio cancelado");
+
+    val passengerCanCancel: Boolean
+        get() = this in setOf(SEARCHING, DRIVER_ASSIGNED, DRIVER_EN_ROUTE, ARRIVED)
+
+    val approachingPickup: Boolean
+        get() = this == DRIVER_ASSIGNED || this == DRIVER_EN_ROUTE
 }
 
 enum class ServiceCategory(

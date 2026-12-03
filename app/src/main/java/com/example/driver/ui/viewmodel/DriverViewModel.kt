@@ -1,5 +1,7 @@
 package com.example.driver.ui.viewmodel
 
+import com.example.driver.data.repository.rideMessage
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.map
 import android.app.Application
 import android.content.Intent
@@ -72,7 +74,7 @@ class DriverViewModel @Inject constructor(
         app.stopService(intent)
         viewModelScope.launch {
             driverRepository.updateOnlineStatus(driverId, false).onFailure {
-                actionError.value = it.localizedMessage
+                actionError.value = it.rideMessage("No se pudo cambiar tu disponibilidad.")
             }
         }
     }
@@ -86,10 +88,35 @@ class DriverViewModel @Inject constructor(
 
     val actionError = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
 
-    fun releaseRide(rideId: String) {
+    private val _changingRide = MutableStateFlow(false)
+    val changingRide: StateFlow<Boolean> = _changingRide
+
+    private fun changeRide(ride: Ride, operation: suspend () -> Result<Unit>) {
+        val current = activeRide.value.data
+        if (current?.id != ride.id || current.status != ride.status || !_changingRide.compareAndSet(false, true)) return
+        actionError.value = null
         viewModelScope.launch {
-            actionError.value = rideRepository.releaseRide(rideId).exceptionOrNull()?.localizedMessage
+            try {
+                operation().onFailure {
+                    actionError.value = it.rideMessage("No se pudo actualizar el viaje. Inténtalo de nuevo.")
+                }
+            } finally {
+                _changingRide.value = false
+            }
         }
+    }
+
+    fun releaseRide(ride: Ride) = changeRide(ride) { rideRepository.releaseRide(ride.id) }
+
+    private val _acceptingRideId = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
+    val acceptingRideId: StateFlow<String?> = _acceptingRideId
+
+    private val _acceptedOffer = MutableStateFlow<String?>(null)
+    val acceptedOffer: StateFlow<String?> = _acceptedOffer
+
+    fun openOffer() {
+        _acceptedOffer.value = null
+        actionError.value = null
     }
 
     fun acceptRide(rideId: String) {
@@ -99,8 +126,16 @@ class DriverViewModel @Inject constructor(
             return
         }
         val driverId = currentDriverId ?: return
+        if (!_acceptingRideId.compareAndSet(null, rideId)) return
+        actionError.value = null
         viewModelScope.launch {
-            actionError.value = rideRepository.acceptRide(rideId, driverId).exceptionOrNull()?.localizedMessage
+            try {
+                rideRepository.acceptRide(rideId, driverId)
+                    .onSuccess { _acceptedOffer.value = rideId }
+                    .onFailure { actionError.value = it.rideMessage("No se pudo aceptar la solicitud. Inténtalo de nuevo.") }
+            } finally {
+                _acceptingRideId.value = null
+            }
         }
     }
 
@@ -113,8 +148,6 @@ class DriverViewModel @Inject constructor(
             RideStatus.IN_PROGRESS -> RideStatus.COMPLETED
             else -> ride.status
         }
-        viewModelScope.launch {
-            actionError.value = rideRepository.updateRideStatus(ride.id, nextStatus).exceptionOrNull()?.localizedMessage
-        }
+        changeRide(ride) { rideRepository.updateRideStatus(ride.id, nextStatus) }
     }
 }

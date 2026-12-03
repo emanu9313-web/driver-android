@@ -1,5 +1,26 @@
 package com.example.driver.ui.screens
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
+import androidx.compose.foundation.layout.width
+import com.example.driver.ui.components.ApproachColor
+import com.example.driver.ui.theme.Charcoal
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.produceState
+import androidx.compose.ui.platform.LocalContext
+import com.example.driver.location.LocationService
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import com.example.driver.domain.model.GeoLocation
+import com.example.driver.location.DrivingRoute
+import com.example.driver.location.RouteService
+import com.example.driver.ui.components.RealOsmMapView
 import com.example.driver.location.DriverLocationService
 import androidx.compose.runtime.setValue
 import com.example.driver.ui.components.RideReadNotice
@@ -56,6 +77,7 @@ fun DriverControlScreen(
     val offersRead by viewModel.pendingRides.collectAsState()
     val historyRead by viewModel.driverHistory.collectAsState()
 
+    val acceptingRideId by viewModel.acceptingRideId.collectAsState()
     val driverHistory = historyRead.data.orEmpty()
     val pendingRides = offersRead.data.orEmpty()
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -88,6 +110,73 @@ fun DriverControlScreen(
     val visiblePendingRides = if (isOnline && canGoOnline) pendingRides.filter { it.id !in skipped } else emptyList()
     val completedCount = driverHistory.count { it.status == RideStatus.COMPLETED }
     val totalEarnings = driverHistory.filter { it.status == RideStatus.COMPLETED }.sumOf { it.estimatedFare }
+
+    var selectedOfferId by rememberSaveable(viewModel.currentDriverId) { mutableStateOf<String?>(null) }
+    LaunchedEffect(activeRide?.id, isOnline) {
+        if (activeRide != null || !isOnline) selectedOfferId = null
+    }
+    val error by viewModel.actionError.collectAsState()
+    val changingRide by viewModel.changingRide.collectAsState()
+    val selected = visiblePendingRides.firstOrNull { it.id == selectedOfferId }
+    val acceptedOffer by viewModel.acceptedOffer.collectAsState()
+    val acceptingSelected = selectedOfferId != null && (selectedOfferId == acceptingRideId || selectedOfferId == acceptedOffer)
+    var lastOffer by remember(selectedOfferId) { mutableStateOf<Ride?>(null) }
+    LaunchedEffect(selected) { if (selected != null) lastOffer = selected }
+    val closed = driverHistory.any { it.id == selectedOfferId && it.status in listOf(RideStatus.CANCELLED, RideStatus.COMPLETED) }
+    val trip = activeRide ?: selected ?: lastOffer?.takeIf { acceptingSelected && !closed && isOnline }
+    if (trip != null || (selectedOfferId != null && isOnline)) {
+        val preview = activeRide == null
+        val goBack = {
+            selectedOfferId = null
+            viewModel.actionError.value = null
+        }
+        BackHandler(enabled = preview, onBack = goBack)
+        Column(modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+            if (preview) TextButton(onClick = goBack) { Text("Volver a solicitudes") }
+            Text(if (preview) "Detalle de la solicitud" else "Tu viaje actual",
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                style = MaterialTheme.typography.titleLarge)
+            if (trip == null) {
+                Column(Modifier.padding(16.dp)) {
+                    RideReadNotice("ofertas", offersRead, viewModel::retryRideReads)
+                    Text(error ?: if (acceptingRideId != null) "Aceptando viaje…" else
+                        if (offersRead.status == RideReadStatus.SERVER) "La oferta se retiró del panel." else "Actualizando solicitud…")
+                }
+            } else key(trip.id) {
+                val displayTrip = withReadableAddresses(trip)
+                val currentRead = rideRead.status == RideReadStatus.SERVER
+                DriverTripDetail(displayTrip, if (preview) null else driverProfile?.location ?: trip.driverLocation) {
+                    RideReadNotice("viaje", rideRead, viewModel::retryRideReads)
+                    if (preview) RideReadNotice("ofertas", offersRead, viewModel::retryRideReads)
+                    if (!preview && (!permissionGranted || serviceError != null)) Text(serviceError ?: DriverLocationService.PERMISSION_MESSAGE)
+                    error?.let { Text(it) }
+                    if (preview && trip.pickupLocation.addressName.startsWith("Zona aproximada"))
+                        Text("Esta solicitud anterior solo publicó puntos aproximados.")
+                    if (preview && acceptedOffer == trip.id) Text("Viaje aceptado. Sincronizando la asignación…")
+                    DriverRideCard(displayTrip, if (acceptingSelected) selectedOfferId else acceptingRideId,
+                        canAccept = currentRead && offersRead.status == RideReadStatus.SERVER,
+                        canAdvance = currentRead && !changingRide,
+                        onAccept = { viewModel.acceptRide(trip.id) },
+                        onAdvanceState = { viewModel.advanceRideStatus(trip) })
+                    if (!preview && trip.status.passengerCanCancel) {
+                        var confirm by rememberSaveable { mutableStateOf(false) }
+                        TextButton(onClick = { confirm = true }, enabled = currentRead && !changingRide) {
+                            Text("Liberar viaje")
+                        }
+                        if (confirm) AlertDialog(onDismissRequest = { confirm = false },
+                            title = { Text("¿Liberar este viaje?") },
+                            text = { Text("Otro conductor podrá aceptar la solicitud del pasajero con la misma tarifa.") },
+                            confirmButton = { TextButton(enabled = currentRead && !changingRide, onClick = {
+                                confirm = false
+                                viewModel.releaseRide(trip)
+                            }) { Text("Liberar viaje") } },
+                            dismissButton = { TextButton(onClick = { confirm = false }) { Text("Seguir con el viaje") } })
+                    }
+                }
+            }
+        }
+        return
+    }
 
     Column(
         modifier = modifier
@@ -122,10 +211,10 @@ fun DriverControlScreen(
                         )
                     }
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(if (activeRide != null) "Ocupado" else if (isOnline) "En línea" else "Sin conexión", style = MaterialTheme.typography.labelMedium)
+                        Text(if (isOnline) "En línea" else "Fuera de servicio", style = MaterialTheme.typography.labelMedium)
                     Switch(
                         checked = isOnline,
-                        enabled = activeRide == null && (canGoOnline || isOnline),
+                        enabled = canGoOnline || isOnline,
                         onCheckedChange = { enabled ->
                             if (enabled && !DriverLocationService.hasPermission(context)) {
                                 requestPermission.launch(arrayOf(android.Manifest.permission.ACCESS_FINE_LOCATION,
@@ -143,7 +232,7 @@ fun DriverControlScreen(
                 if (!permissionGranted || serviceError != null) {
                     Text(serviceError ?: DriverLocationService.PERMISSION_MESSAGE)
                 }
-                if (!canGoOnline) {
+                if (driverProfile != null && !canGoOnline) {
                     Spacer(modifier = Modifier.height(10.dp))
                     Text(
                         text = if (driverProfile?.isSuspended == true) "Tu cuenta está suspendida. Contacta al administrador." else "Tu perfil debe ser aprobado antes de conectarte.",
@@ -182,28 +271,9 @@ fun DriverControlScreen(
 
         RideReadNotice("viaje", rideRead, viewModel::retryRideReads)
         RideReadNotice("historial", historyRead, viewModel::retryRideReads)
-        if (isOnline && activeRide == null) RideReadNotice("ofertas", offersRead, viewModel::retryRideReads)
-        val error by viewModel.actionError.collectAsState()
-        error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-        activeRide?.takeIf { it.status in listOf(RideStatus.DRIVER_ASSIGNED, RideStatus.DRIVER_EN_ROUTE, RideStatus.ARRIVED) }?.let { ride ->
-            androidx.compose.material3.TextButton(onClick = { viewModel.releaseRide(ride.id) }) {
-                Text("Cancelar y volver a ofrecer el viaje")
-            }
-        }
-        if (activeRide != null) {
-            Text(
-                text = "Tu viaje actual",
-                fontWeight = FontWeight.Bold,
-                fontSize = 17.sp,
-                color = MaterialTheme.colorScheme.onSurface
-            )
-            Spacer(modifier = Modifier.height(10.dp))
-            DriverRideCard(
-                ride = activeRide!!,
-                onAccept = { },
-                onAdvanceState = { viewModel.advanceRideStatus(activeRide!!) }
-            )
-        } else if (rideRead.status == RideReadStatus.SERVER) {
+        if (isOnline) RideReadNotice("ofertas", offersRead, viewModel::retryRideReads)
+        error?.let { Text(it) }
+        if (rideRead.status == RideReadStatus.SERVER) {
             Text(
                 text = "Solicitudes disponibles",
                 fontWeight = FontWeight.Bold,
@@ -243,11 +313,15 @@ fun DriverControlScreen(
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     items(items = visiblePendingRides, key = { ride -> ride.id }) { ride ->
-                        DriverRideCard(
-                            ride = ride,
-                            onAccept = { viewModel.acceptRide(ride.id) },
-                            onAdvanceState = { viewModel.advanceRideStatus(ride) }
-                        )
+                        Card(onClick = { viewModel.openOffer(); selectedOfferId = ride.id }, modifier = Modifier.fillMaxWidth()) {
+                            Column(Modifier.padding(16.dp)) {
+                                Text(ride.category.displayName + " · " + RidePricing.formatCop(ride.estimatedFare) + " COP",
+                                    fontWeight = FontWeight.Bold)
+                                val label = ride.destinationLocation.addressName
+                                Text(if (needsAddressLookup(label)) "Destino marcado en el mapa" else "Destino: $label")
+                                Text("Ver mapa y detalles", color = MaterialTheme.colorScheme.primary)
+                            }
+                        }
                         androidx.compose.material3.TextButton(onClick = { skipped.add(ride.id) }) { Text("Dejar pasar") }
                     }
                 }
@@ -256,9 +330,92 @@ fun DriverControlScreen(
     }
 }
 
+private fun needsAddressLookup(name: String): Boolean =
+    name.isBlank() || name.startsWith("Zona aproximada") || name.startsWith("Ubicación (") ||
+        name.startsWith("Ubicación GPS (") || name == "Ubicación seleccionada" ||
+        name == "Punto marcado en el mapa" || name.matches(Regex("""-?[0-9.]+,\s*-?[0-9.]+"""))
+
+@Composable
+private fun withReadableAddresses(ride: Ride): Ride {
+    val context = LocalContext.current
+    val service = remember(context) { LocationService(context) }
+    suspend fun resolve(point: GeoLocation) = if (needsAddressLookup(point.addressName)) {
+        point.copy(addressName = service.getAddressFromCoordinates(point.latitude, point.longitude))
+    } else point
+    val pickup by produceState(ride.pickupLocation, ride.pickupLocation) { value = resolve(ride.pickupLocation) }
+    val destination by produceState(ride.destinationLocation, ride.destinationLocation) { value = resolve(ride.destinationLocation) }
+    return ride.copy(pickupLocation = pickup, destinationLocation = destination)
+}
+
+private data class MapLeg(val route: DrivingRoute? = null, val loading: Boolean = true)
+
+@Composable
+private fun roadLeg(service: RouteService, from: GeoLocation, to: GeoLocation, attempt: Int): MapLeg {
+    val leg by produceState(MapLeg(), from.latitude, from.longitude, to.latitude, to.longitude, attempt) {
+        value = MapLeg(value.route)
+        value = MapLeg(service.getShortestDrivingRoute(from, to), loading = false)
+    }
+    return leg
+}
+
+@Composable
+private fun DriverTripDetail(ride: Ride, location: GeoLocation?, actions: @Composable () -> Unit) {
+    val service = remember { RouteService() }
+    var tripAttempt by remember { mutableIntStateOf(0) }
+    var approachAttempt by remember { mutableIntStateOf(0) }
+    val trip = roadLeg(service, ride.pickupLocation, ride.destinationLocation, tripAttempt)
+    val gps = location?.takeUnless { it.latitude == 0.0 && it.longitude == 0.0 }
+    var routeOrigin by remember(ride.status.approachingPickup) { mutableStateOf<GeoLocation?>(null) }
+    LaunchedEffect(gps, ride.status.approachingPickup) {
+        if (ride.status.approachingPickup && gps != null) {
+            val last = routeOrigin
+            val distance = FloatArray(1)
+            if (last != null) android.location.Location.distanceBetween(last.latitude, last.longitude,
+                gps.latitude, gps.longitude, distance)
+            if (last == null || distance[0] >= 250f) routeOrigin = gps
+        }
+    }
+    val approach = routeOrigin?.takeIf { ride.status.approachingPickup }?.let {
+        roadLeg(service, it, ride.pickupLocation, approachAttempt)
+    }
+    Column(Modifier.fillMaxSize()) {
+        RealOsmMapView(ride.pickupLocation, ride.destinationLocation, gps, trip.route?.points.orEmpty(),
+            frameEndpoints = true, approachPoints = approach?.route?.points.orEmpty(),
+            modifier = Modifier.fillMaxWidth().weight(1f))
+        Column(Modifier.fillMaxWidth().weight(1.15f).verticalScroll(rememberScrollState()).padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (ride.status.approachingPickup) {
+                RouteLegend(ApproachColor, "Conductor → recogida")
+                when {
+                    gps == null -> Text("Esperando tu ubicación para trazar la llegada.")
+                    approach == null || approach.loading -> Text("Calculando llegada a la recogida…")
+                    approach.route == null -> TextButton(onClick = { approachAttempt++ }) { Text("Reintentar ruta a la recogida") }
+                }
+            }
+            RouteLegend(Charcoal, "Recogida → destino · " +
+                String.format(java.util.Locale.forLanguageTag("es-CO"), "%.1f km", ride.estimatedDistanceKm) +
+                " · ${(ride.estimatedEtaSeconds / 60).coerceAtLeast(1)} min")
+            if (trip.loading) Text("Calculando el recorrido del pasajero…")
+            else if (trip.route == null) TextButton(onClick = { tripAttempt++ }) { Text("Reintentar ruta al destino") }
+            actions()
+        }
+    }
+}
+
+@Composable
+private fun RouteLegend(color: Color, label: String) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Box(Modifier.width(24.dp).height(5.dp).background(color, RoundedCornerShape(3.dp)))
+        Text(label, style = MaterialTheme.typography.bodyMedium)
+    }
+}
+
 @Composable
 private fun DriverRideCard(
     ride: Ride,
+    acceptingRideId: String? = null,
+    canAccept: Boolean = true,
+    canAdvance: Boolean = true,
     onAccept: () -> Unit,
     onAdvanceState: () -> Unit
 ) {
@@ -302,16 +459,18 @@ private fun DriverRideCard(
                 RideStatus.SEARCHING -> {
                     Button(
                         onClick = onAccept,
+                        enabled = canAccept && acceptingRideId == null,
                         shape = RoundedCornerShape(10.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text(text = "Aceptar viaje", fontWeight = FontWeight.Bold)
+                        Text(text = if (acceptingRideId == ride.id) "Aceptando viaje…" else "Aceptar viaje", fontWeight = FontWeight.Bold)
                     }
                 }
                 RideStatus.DRIVER_ASSIGNED, RideStatus.DRIVER_EN_ROUTE, RideStatus.ARRIVED, RideStatus.IN_PROGRESS -> {
                     Button(
                         onClick = onAdvanceState,
+                        enabled = canAdvance,
                         shape = RoundedCornerShape(10.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
                         modifier = Modifier.fillMaxWidth()

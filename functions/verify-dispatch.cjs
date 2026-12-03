@@ -35,9 +35,21 @@ async function main() {
   const passengerId="p", id="trip", trip="rides/"+id;
   await commit("owner",[write("users/p",{role:"PASAJERO"}),...["a","b"].flatMap(d=>[write("users/"+d,{role:"CONDUCTOR"}),write("drivers/"+d,{isOnline:true,isApproved:true,isSuspended:false})])]);
   const pickup = {latitude:6.244203, longitude:-75.581212, addressName:"Recogida manual Medellín"};
-  const offer=write("rideOffers/trip",{id,passengerId,estimatedFare:9500});
-  await commit("p",[write("passengerTrips/p",{rideId:id}),write(trip,{id,passengerId,pickupLocation:pickup,status:"SEARCHING",driverId:null,isRated:false,fixedFare:true,estimatedFare:9500}),offer]);
+  const destination = {latitude:6.245, longitude:-75.574, addressName:"Calle 50, Parque Berrío, La Candelaria"};
+  const endpoints = {pickupLocation:pickup,destinationLocation:destination};
+  const offer=write("rideOffers/trip",{id,passengerId,...endpoints,estimatedFare:9500});
+  await commit("p",[write("passengerTrips/p",{rideId:id}),write(trip,{id,passengerId,...endpoints,status:"SEARCHING",driverId:null,isRated:false,fixedFare:true,estimatedFare:9500}),offer]);
   await commit("p",[write(trip,{estimatedFare:1},true)],false);
+  const preview = await fetch(url + "/rideOffers/trip", {headers:{Authorization:"Bearer "+token("a")}});
+  assert.equal(preview.status,200);
+  const previewFields=(await preview.json()).fields;
+  for (const [field,point] of Object.entries(endpoints)) {
+    assert.deepEqual(previewFields[field].mapValue.fields,{
+      latitude:{doubleValue:point.latitude}, longitude:{doubleValue:point.longitude}, addressName:{stringValue:point.addressName}
+    });
+  }
+  await checkRead("a",trip,403);
+  console.log("Verified offer map endpoints and address before acceptance.");
   function assign(d) {
     return [write("drivers/"+d,{activeRideId:id},true),write("rideAssignments/"+d,{rideId:id,driverId:d,passengerId,status:"ACTIVE"},false,"acceptedAt"),write(trip,{driverId:d,status:"DRIVER_ASSIGNED",assignmentId:d},true),{delete:root+"/rideOffers/trip"}];
   }
@@ -78,6 +90,25 @@ async function main() {
       addressName:{stringValue:pickup.addressName}
     });
   }
+  const next = "cancel-assigned";
+  const assignment = "rideAssignments/last";
+  await commit("p", [write("passengerTrips/p", {rideId:next}, true),
+    write("rides/" + next, {id:next, passengerId, ...endpoints, status:"SEARCHING", driverId:null, isRated:false, fixedFare:true, estimatedFare:9500}),
+    write("rideOffers/" + next, {id:next, passengerId, ...endpoints, estimatedFare:9500})]);
+  await commit(first, [write("drivers/" + first, {activeRideId:next}, true),
+    write(assignment, {rideId:next, driverId:first, passengerId, status:"ACTIVE"}, false, "acceptedAt"),
+    write("rides/" + next, {driverId:first, status:"DRIVER_ASSIGNED", assignmentId:"last"}, true),
+    {delete:root + "/rideOffers/" + next}]);
+  await commit(first, [write("rides/" + next, {status:"DRIVER_EN_ROUTE"}, true)]);
+  await commit("p", [write("rides/" + next, {status:"CANCELLED", cancellationReason:"Cancelado por el pasajero"}, true),
+    write(assignment, {status:"CANCELLED"}, true, "closedAt"), write("drivers/" + first, {activeRideId:null}, true),
+    write("passengerTrips/p", {rideId:null}, true)]);
+  for (const uid of ["p", first]) {
+    const response = await fetch(url + "/rides/" + next, {headers:{Authorization:"Bearer " + token(uid)}});
+    assert.equal(response.status, 200);
+    assert.equal((await response.json()).fields.status.stringValue, "CANCELLED");
+  }
+  console.log("Verified passenger cancellation while searching and after assignment, including both histories.");
   console.log("Verified fixed fare, reassignment, completion and shared receipt.");
 }
 main().catch(e=>{console.error(e);process.exitCode=1;});
